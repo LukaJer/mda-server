@@ -410,7 +410,7 @@
             color: var(--text);
             font-size: 0.9rem;
         }
-        #wrap-alerts-count input, #wrap-alerts-duration input {
+        #wrap-alerts-count input, #wrap-alerts-duration input, #set-alerts-merge-radius {
             background: var(--surface);
         }
         .btn {
@@ -1146,34 +1146,48 @@
                 <form id="alert-settings-form" class="settings-stack">
                     <div class="settings-group">
                         <div class="settings-group-title">Trigger Condition</div>
-                        <div class="settings-two-col">
+                        <div class="alert-action-row" style="margin-bottom:12px;">
                             <div>
-                                <div class="alert-action-row" style="margin-bottom:10px;">
-                                    <div>
-                                        <strong>Enable Alerts</strong>
-                                        <small>Monitor thresholds on Dashboard &amp; Live Map</small>
-                                    </div>
-                                    <label class="toggle-switch">
-                                        <input type="checkbox" id="set-alerts-enabled">
-                                        <span class="toggle-slider"></span>
-                                    </label>
-                                </div>
+                                <strong>Enable Alerts</strong>
+                                <small>Monitor thresholds on Dashboard &amp; Live Map</small>
+                            </div>
+                            <label class="toggle-switch">
+                                <input type="checkbox" id="set-alerts-enabled">
+                                <span class="toggle-slider"></span>
+                            </label>
+                        </div>
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:12px;align-items:end;">
+                            <div>
                                 <label for="set-alerts-trigger-mode">Condition Type</label>
                                 <select id="set-alerts-trigger-mode" class="settings-select">
                                     <option value="count">Consecutive readings</option>
                                     <option value="duration">Time duration (seconds)</option>
                                 </select>
                             </div>
-                            <div>
-                                <div id="wrap-alerts-count">
-                                    <label for="set-alerts-consecutive">Consecutive readings above limit</label>
+                            <div id="wrap-alerts-count" style="display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:end;grid-column:span 2;">
+                                <div>
+                                    <label for="set-alerts-consecutive">Readings above limit</label>
                                     <input type="number" id="set-alerts-consecutive" min="1" max="100" step="1" value="3">
                                 </div>
-                                <div id="wrap-alerts-duration" style="display:none;">
-                                    <label for="set-alerts-duration">Continuous seconds above limit</label>
-                                    <input type="number" id="set-alerts-duration" min="1" max="3600" step="1" value="10">
+                                <div>
+                                    <label for="set-alerts-recovery-count">Cooldown readings below limit</label>
+                                    <input type="number" id="set-alerts-recovery-count" min="1" max="100" step="1" value="3">
                                 </div>
                             </div>
+                            <div id="wrap-alerts-duration" style="display:none;grid-template-columns:1fr 1fr;gap:12px;align-items:end;grid-column:span 2;">
+                                <div>
+                                    <label for="set-alerts-duration">Seconds above limit</label>
+                                    <input type="number" id="set-alerts-duration" min="1" max="3600" step="1" value="10">
+                                </div>
+                                <div>
+                                    <label for="set-alerts-recovery-seconds">Cooldown seconds below limit</label>
+                                    <input type="number" id="set-alerts-recovery-seconds" min="1" max="3600" step="1" value="5">
+                                </div>
+                            </div>
+                        </div>
+                        <div style="margin-top:12px;max-width:260px;">
+                            <label for="set-alerts-merge-radius">Merge nearby map markers (m, 0 = off)</label>
+                            <input type="number" id="set-alerts-merge-radius" min="0" max="500" step="1" value="25">
                         </div>
                     </div>
 
@@ -2319,8 +2333,8 @@
             const mode = document.getElementById('set-alerts-trigger-mode')?.value || 'count';
             const countWrap = document.getElementById('wrap-alerts-count');
             const durWrap = document.getElementById('wrap-alerts-duration');
-            if (countWrap) countWrap.style.display = mode === 'count' ? 'block' : 'none';
-            if (durWrap) durWrap.style.display = mode === 'duration' ? 'block' : 'none';
+            if (countWrap) countWrap.style.display = mode === 'count' ? 'grid' : 'none';
+            if (durWrap) durWrap.style.display = mode === 'duration' ? 'grid' : 'none';
         }
         document.getElementById('set-alerts-trigger-mode')?.addEventListener('change', syncTriggerModeUI);
 
@@ -2343,6 +2357,12 @@
             if (cntEl) cntEl.value = String(a.consecutive_count || 3);
             const durEl = document.getElementById('set-alerts-duration');
             if (durEl) durEl.value = String(a.duration_seconds || 10);
+            const rCntEl = document.getElementById('set-alerts-recovery-count');
+            if (rCntEl) rCntEl.value = String(a.recovery_count || 3);
+            const rSecEl = document.getElementById('set-alerts-recovery-seconds');
+            if (rSecEl) rSecEl.value = String(a.recovery_seconds || 5);
+            const mergeEl = document.getElementById('set-alerts-merge-radius');
+            if (mergeEl) mergeEl.value = String(a.merge_radius_m !== undefined ? a.merge_radius_m : 25);
             syncTriggerModeUI();
 
             const actions = a.map_actions || {};
@@ -2387,7 +2407,7 @@
                                 </label>
                             </div>
                             <div class="alert-input-wrap">
-                                <input type="number" step="any" min="0.0001" class="set-alert-threshold" data-species="${safeSp}" id="thresh-${safeSp}" value="${val}" placeholder="Limit" ${isOn ? '' : 'disabled'}>
+                                <input type="number" step="any" min="0" class="set-alert-threshold" data-species="${safeSp}" id="thresh-${safeSp}" value="${val}" placeholder="Limit" ${isOn ? '' : 'disabled'}>
                             </div>
                         </div>
                     `;
@@ -2546,10 +2566,41 @@
                 durEl?.focus();
                 return;
             }
+            const rCntEl = document.getElementById('set-alerts-recovery-count');
+            const rSecEl = document.getElementById('set-alerts-recovery-seconds');
+            const rawRCntStr = (rCntEl?.value || '').trim();
+            const rawRSecStr = (rSecEl?.value || '').trim();
+            const parsedRCnt = rawRCntStr === '' ? 3 : Number(rawRCntStr);
+            const parsedRSec = rawRSecStr === '' ? 5 : Number(rawRSecStr);
+            if (triggerMode === 'count' && (!Number.isInteger(parsedRCnt) || parsedRCnt < 1 || parsedRCnt > 100)) {
+                statusEl.textContent = 'Cooldown readings must be 1\u2013100';
+                rCntEl?.focus();
+                return;
+            }
+            if (triggerMode === 'duration' && (!Number.isInteger(parsedRSec) || parsedRSec < 1 || parsedRSec > 3600)) {
+                statusEl.textContent = 'Cooldown seconds must be 1\u20133600';
+                rSecEl?.focus();
+                return;
+            }
+            const mergeEl = document.getElementById('set-alerts-merge-radius');
+            const rawMergeStr = (mergeEl?.value || '').trim();
+            const parsedMerge = rawMergeStr === '' ? 25 : Number(rawMergeStr);
+            if (!Number.isInteger(parsedMerge) || parsedMerge < 0 || parsedMerge > 500) {
+                statusEl.textContent = 'Merge radius must be 0\u2013500 m';
+                mergeEl?.focus();
+                return;
+            }
+            const merge_radius_m = parsedMerge;
+            if (mergeEl && rawMergeStr === '') mergeEl.value = String(merge_radius_m);
+
             const consecutive_count = (Number.isInteger(parsedCount) && parsedCount >= 1 && parsedCount <= 100) ? parsedCount : 3;
             const duration_seconds = (Number.isInteger(parsedDur) && parsedDur >= 1 && parsedDur <= 3600) ? parsedDur : 10;
+            const recovery_count = (Number.isInteger(parsedRCnt) && parsedRCnt >= 1 && parsedRCnt <= 100) ? parsedRCnt : 3;
+            const recovery_seconds = (Number.isInteger(parsedRSec) && parsedRSec >= 1 && parsedRSec <= 3600) ? parsedRSec : 5;
             if (cntEl && rawCountStr === '') cntEl.value = String(consecutive_count);
             if (durEl && rawDurStr === '') durEl.value = String(duration_seconds);
+            if (rCntEl && rawRCntStr === '') rCntEl.value = String(recovery_count);
+            if (rSecEl && rawRSecStr === '') rSecEl.value = String(recovery_seconds);
 
             const thresholds = {};
             const species_enabled = {};
@@ -2590,6 +2641,9 @@
                     trigger_mode: triggerMode,
                     consecutive_count,
                     duration_seconds,
+                    recovery_count,
+                    recovery_seconds,
+                    merge_radius_m,
                     species_enabled,
                     thresholds,
                     map_actions: {

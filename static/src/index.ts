@@ -31,6 +31,9 @@ declare var alertSettings: {
     trigger_mode?: 'count' | 'duration';
     consecutive_count?: number;
     duration_seconds?: number;
+    recovery_count?: number;
+    recovery_seconds?: number;
+    merge_radius_m?: number;
     species_enabled?: { [key: string]: boolean };
     thresholds?: { [key: string]: number | null };
     map_actions?: {
@@ -410,6 +413,9 @@ async function main() {
             triggerMode: (typeof alertSettings !== 'undefined' && alertSettings?.trigger_mode === 'duration') ? 'duration' : 'count',
             consecutiveCount: Math.max(1, Number((typeof alertSettings !== 'undefined' && alertSettings?.consecutive_count) || 3)),
             durationSeconds: Math.max(1, Number((typeof alertSettings !== 'undefined' && alertSettings?.duration_seconds) || 10)),
+            recoveryCount: Math.max(1, Number((typeof alertSettings !== 'undefined' && alertSettings?.recovery_count) || 3)),
+            recoverySeconds: Math.max(1, Number((typeof alertSettings !== 'undefined' && alertSettings?.recovery_seconds) || 5)),
+            mergeRadiusM: Math.max(0, Number((typeof alertSettings !== 'undefined' && alertSettings?.merge_radius_m !== undefined) ? alertSettings.merge_radius_m : 25)),
             threshold: (typeof rawThresh === 'number' && Number.isFinite(rawThresh) && rawThresh > 0) ? rawThresh : null,
         };
         const plotter = new GasMeasurementPlotter(

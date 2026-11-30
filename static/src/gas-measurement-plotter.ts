@@ -15,6 +15,9 @@ export interface AlertConfig {
     triggerMode: 'count' | 'duration';
     consecutiveCount: number;
     durationSeconds: number;
+    recoveryCount: number;
+    recoverySeconds: number;
+    mergeRadiusM: number;
     threshold: number | null;
 }
 
@@ -42,14 +45,17 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
     private peakDirty: boolean = false;
     private consecutiveExceedances: number = 0;
     private exceedanceStartMs: number | null = null;
+    private belowCount: number = 0;
+    private belowStartMs: number | null = null;
+    private sectionTriggered: boolean = false;
     private lastReadingMs: number = 0;
     private prevReadingMs: number | null = null;
     private exceedanceCount: number = 0;
     private activeSectionMarker: L.Marker | null = null;
-    private activeSectionEntry: { marker: L.Marker; peak: any } | null = null;
+    private activeSectionEntry: { marker: L.Marker; peak: any; basePoints: number; alertCount: number; startTime: string; endTime: string } | null = null;
     private activeSectionPeak: any | null = null;
     private activeSectionPoints: number = 0;
-    private sectionMarkers: Array<{ marker: L.Marker; peak: any }> = [];
+    private sectionMarkers: Array<{ marker: L.Marker; peak: any; basePoints: number; alertCount: number; startTime: string; endTime: string }> = [];
     public onBatchUpdate?: () => void;
 
 
@@ -79,7 +85,7 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
         this.gas_measurement_layer = L.featureGroup();
         this.hotspot_layer = L.featureGroup();
         this.gas_name = type;
-        this.alertConfig = alertConfig || { enabled: false, triggerMode: 'count', consecutiveCount: 3, durationSeconds: 10, threshold: null };
+        this.alertConfig = alertConfig || { enabled: false, triggerMode: 'count', consecutiveCount: 3, durationSeconds: 10, recoveryCount: 3, recoverySeconds: 5, mergeRadiusM: 25, threshold: null };
 
         this.minimum_concentration = minimum_concentration;
         this.maximum_concentration = maximum_concentration;
@@ -161,8 +167,14 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
     }
 
     private resetAlertStreak(): void {
+        if (this.activeSectionEntry) {
+            this.activeSectionEntry.basePoints += this.activeSectionPoints;
+        }
         this.consecutiveExceedances = 0;
         this.exceedanceStartMs = null;
+        this.belowCount = 0;
+        this.belowStartMs = null;
+        this.sectionTriggered = false;
         this.activeSectionMarker = null;
         this.activeSectionEntry = null;
         this.activeSectionPeak = null;
@@ -181,28 +193,74 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
         }
     }
 
+    private formatSectionPopup(entry: { peak: any; basePoints: number; alertCount: number; startTime: string; endTime: string }): string {
+        const totalPts = entry.basePoints + this.activeSectionPoints;
+        const timeRange = (entry.startTime && entry.endTime && entry.startTime !== entry.endTime)
+            ? `${entry.startTime}\u2013${entry.endTime}`
+            : (entry.endTime || entry.startTime);
+        const header = entry.alertCount > 1
+            ? `<b>&#9888; Alert Hotspot (${this.escapeHtml(this.gas_name)}) &middot; ${entry.alertCount} alerts</b>`
+            : `<b>&#9888; Alert Section (${this.escapeHtml(this.gas_name)})</b>`;
+        return `${header}<br>Peak: <b>${Number(entry.peak.concentration).toFixed(2)}</b> ${this.escapeHtml(this.unit)}<br>${this.escapeHtml(timeRange)} (${totalPts} pts)`;
+    }
+
     private upsertActiveSectionMarker(): void {
         if (!this.activeSectionPeak) return;
         const secPeak = this.activeSectionPeak;
-        const secLatLng: L.LatLngExpression = [secPeak.latitude, secPeak.longitude];
-        const secPopup = `<b>&#9888; Alert Section (${this.escapeHtml(this.gas_name)})</b><br>Peak: <b>${Number(secPeak.concentration).toFixed(2)}</b> ${this.escapeHtml(this.unit)}<br>${this.escapeHtml(this.formatTimeHHMM(secPeak.datetime))} (${this.activeSectionPoints} pts)`;
+        const secLatLng = L.latLng(secPeak.latitude, secPeak.longitude);
+        const secTime = this.formatTimeHHMM(secPeak.datetime);
         if (!this.activeSectionMarker) {
-            const secIcon = L.divIcon({
-                className: '',
-                html: '<div class="section-alert-pin" title="Threshold triggered">!</div>',
-                iconSize: [22, 22],
-                iconAnchor: [11, 11],
-            });
-            this.activeSectionMarker = L.marker(secLatLng, { icon: secIcon, zIndexOffset: 400 });
-            this.activeSectionMarker.bindPopup(secPopup);
-            this.activeSectionEntry = { marker: this.activeSectionMarker, peak: secPeak };
-            this.sectionMarkers.push(this.activeSectionEntry);
-        } else {
-            this.activeSectionMarker.setLatLng(secLatLng);
-            this.activeSectionMarker.setPopupContent(secPopup);
-            if (this.activeSectionEntry) {
-                this.activeSectionEntry.peak = secPeak;
+            const radius = this.alertConfig.mergeRadiusM;
+            let nearby: { marker: L.Marker; peak: any; basePoints: number; alertCount: number; startTime: string; endTime: string } | null = null;
+            if (radius > 0) {
+                let bestDist = Infinity;
+                for (const existing of this.sectionMarkers) {
+                    const d = existing.marker.getLatLng().distanceTo(secLatLng);
+                    if (d <= radius && d < bestDist) {
+                        bestDist = d;
+                        nearby = existing;
+                    }
+                }
             }
+            if (nearby) {
+                nearby.alertCount += 1;
+                if (secTime) nearby.endTime = secTime;
+                if (secPeak.concentration > nearby.peak.concentration) {
+                    nearby.peak = secPeak;
+                    nearby.marker.setLatLng(secLatLng);
+                }
+                nearby.marker.setPopupContent(this.formatSectionPopup(nearby));
+                this.activeSectionMarker = nearby.marker;
+                this.activeSectionEntry = nearby;
+            } else {
+                const secIcon = L.divIcon({
+                    className: '',
+                    html: '<div class="section-alert-pin" title="Threshold triggered">!</div>',
+                    iconSize: [22, 22],
+                    iconAnchor: [11, 11],
+                });
+                const marker = L.marker(secLatLng, { icon: secIcon, zIndexOffset: 400 });
+                const entry = {
+                    marker,
+                    peak: secPeak,
+                    basePoints: 0,
+                    alertCount: 1,
+                    startTime: secTime,
+                    endTime: secTime,
+                };
+                marker.bindPopup(this.formatSectionPopup(entry));
+                this.activeSectionMarker = marker;
+                this.activeSectionEntry = entry;
+                this.sectionMarkers.push(entry);
+            }
+        } else if (this.activeSectionEntry) {
+            const entry = this.activeSectionEntry;
+            if (secTime) entry.endTime = secTime;
+            if (secPeak.concentration >= entry.peak.concentration) {
+                entry.peak = secPeak;
+                entry.marker.setLatLng(secLatLng);
+            }
+            entry.marker.setPopupContent(this.formatSectionPopup(entry));
         }
         this.syncSectionMarkers();
     }
@@ -222,6 +280,9 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
     isAlertActive(): boolean {
         if (!this.alertConfig.enabled || this.alertConfig.threshold === null || this.alertConfig.threshold <= 0) {
             return false;
+        }
+        if (this.sectionTriggered) {
+            return true;
         }
         if (this.alertConfig.triggerMode === 'duration') {
             return (
@@ -276,6 +337,8 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
                 if (measurement.concentration >= thresh) {
                     isAboveThreshold = true;
                     this.exceedanceCount += 1;
+                    this.belowCount = 0;
+                    this.belowStartMs = null;
                     if (this.alertConfig.triggerMode !== 'duration' || hasValidTime) {
                         this.consecutiveExceedances += 1;
                         this.activeSectionPoints += 1;
@@ -286,8 +349,20 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
                             this.activeSectionPeak = measurement;
                         }
                         if (this.isAlertActive() && this.activeSectionPeak) {
+                            this.sectionTriggered = true;
                             this.upsertActiveSectionMarker();
                         }
+                    }
+                } else if (this.sectionTriggered) {
+                    this.belowCount += 1;
+                    if (hasValidTime && this.belowStartMs === null) {
+                        this.belowStartMs = readingMs;
+                    }
+                    const cooledDown = this.alertConfig.triggerMode === 'duration'
+                        ? (hasValidTime && this.belowStartMs !== null && (readingMs - this.belowStartMs) >= this.alertConfig.recoverySeconds * 1000)
+                        : (this.belowCount >= this.alertConfig.recoveryCount);
+                    if (cooledDown) {
+                        this.resetAlertStreak();
                     }
                 } else {
                     this.resetAlertStreak();

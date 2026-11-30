@@ -146,6 +146,9 @@ def default_settings() -> dict:
             "trigger_mode": "count",
             "consecutive_count": 3,
             "duration_seconds": 10,
+            "recovery_count": 3,
+            "recovery_seconds": 5,
+            "merge_radius_m": 25,
             "species_enabled": {
                 "NO": True,
                 "NO2": True,
@@ -358,6 +361,12 @@ def load_settings() -> dict:
                     base["alerts"]["consecutive_count"] = max(1, min(100, a["consecutive_count"]))
                 if isinstance(a.get("duration_seconds"), (int, float)) and not isinstance(a.get("duration_seconds"), bool) and math.isfinite(a["duration_seconds"]):
                     base["alerts"]["duration_seconds"] = max(1, min(3600, int(a["duration_seconds"])))
+                if isinstance(a.get("recovery_count"), int) and not isinstance(a.get("recovery_count"), bool):
+                    base["alerts"]["recovery_count"] = max(1, min(100, a["recovery_count"]))
+                if isinstance(a.get("recovery_seconds"), (int, float)) and not isinstance(a.get("recovery_seconds"), bool) and math.isfinite(a["recovery_seconds"]):
+                    base["alerts"]["recovery_seconds"] = max(1, min(3600, int(a["recovery_seconds"])))
+                if isinstance(a.get("merge_radius_m"), (int, float)) and not isinstance(a.get("merge_radius_m"), bool) and math.isfinite(a["merge_radius_m"]):
+                    base["alerts"]["merge_radius_m"] = max(0, min(500, int(a["merge_radius_m"])))
                 if isinstance(a.get("species_enabled"), dict):
                     for sp, en in a["species_enabled"].items():
                         if sp in base["alerts"]["species_enabled"] and isinstance(en, bool):
@@ -1611,6 +1620,33 @@ def create_app() -> Flask:
                     if not (1 <= dur <= 3600):
                         return {"error": "alerts.duration_seconds must be between 1 and 3600"}, 400
                     current["alerts"]["duration_seconds"] = dur
+                for rkey, rmax in (("recovery_count", 100), ("recovery_seconds", 3600)):
+                    if rkey in a:
+                        raw_rv = a[rkey]
+                        if isinstance(raw_rv, bool):
+                            return {"error": f"alerts.{rkey} must be an integer"}, 400
+                        try:
+                            rv = int(raw_rv)
+                        except (TypeError, ValueError):
+                            return {"error": f"alerts.{rkey} must be an integer"}, 400
+                        if isinstance(raw_rv, float) and (not math.isfinite(raw_rv) or raw_rv != rv):
+                            return {"error": f"alerts.{rkey} must be an integer"}, 400
+                        if not (1 <= rv <= rmax):
+                            return {"error": f"alerts.{rkey} must be between 1 and {rmax}"}, 400
+                        current["alerts"][rkey] = rv
+                if "merge_radius_m" in a:
+                    raw_mr = a["merge_radius_m"]
+                    if isinstance(raw_mr, bool):
+                        return {"error": "alerts.merge_radius_m must be an integer"}, 400
+                    try:
+                        mr = int(raw_mr)
+                    except (TypeError, ValueError):
+                        return {"error": "alerts.merge_radius_m must be an integer"}, 400
+                    if isinstance(raw_mr, float) and (not math.isfinite(raw_mr) or raw_mr != mr):
+                        return {"error": "alerts.merge_radius_m must be an integer"}, 400
+                    if not (0 <= mr <= 500):
+                        return {"error": "alerts.merge_radius_m must be between 0 and 500"}, 400
+                    current["alerts"]["merge_radius_m"] = mr
                 if isinstance(a.get("species_enabled"), dict):
                     known_en = current["alerts"]["species_enabled"]
                     for sp, en in a["species_enabled"].items():
