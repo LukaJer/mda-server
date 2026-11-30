@@ -369,12 +369,7 @@ async function main() {
             }
         } else {
             if (mapAlertBanner) {
-                if (showBanner && !state.snoozed && exc > 0 && thresh !== null) {
-                    mapAlertBanner.textContent = `\u26A0 ${exc} ${plotter.gas_name} exceedance${exc === 1 ? '' : 's'} (\u2265 ${thresh} ${unit}) \u00d7`;
-                    mapAlertBanner.style.display = 'block';
-                } else {
-                    mapAlertBanner.style.display = 'none';
-                }
+                mapAlertBanner.style.display = 'none';
             }
             if (mapAlertFrame) {
                 mapAlertFrame.style.display = 'none';

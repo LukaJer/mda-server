@@ -338,12 +338,41 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
     }
 
     private attachLazyPopup(layer: L.Layer, measurement: any): void {
-        layer.on('click', (e: L.LeafletMouseEvent) => {
-            const conc = Number.isFinite(measurement.concentration) ? measurement.concentration : '--';
-            L.popup()
+        layer.on('click', async (e: L.LeafletMouseEvent) => {
+            const timeStr = this.escapeHtml(this.formatTimeHHMM(measurement.datetime));
+            const concStr = Number.isFinite(measurement.concentration)
+                ? Number(measurement.concentration).toFixed(2)
+                : '--';
+            const baseLine = `<b>${this.escapeHtml(measurement.type)}</b>: <b>${this.escapeHtml(concStr)}</b> ${this.escapeHtml(measurement.unit || '')}`;
+            const popup = L.popup()
                 .setLatLng(e.latlng)
-                .setContent(`${this.escapeHtml(measurement.datetime)}<br>${this.escapeHtml(measurement.type)}: <b>${this.escapeHtml(conc)}</b>${this.escapeHtml(measurement.unit)}`)
+                .setContent(`<b>${timeStr}</b><br>${baseLine}<div style="color:#64748b;font-size:0.8em;margin-top:2px;">Loading other species...</div>`)
                 .openOn(this.map);
+
+            if (!measurement.datetime) return;
+            try {
+                const resp = await fetch(`/api/measurement/at?datetime=${encodeURIComponent(measurement.datetime)}`);
+                if (!resp.ok || !popup.isOpen()) return;
+                const payload = await resp.json();
+                if (!popup.isOpen()) return;
+                const list: Array<{ type: string; concentration: number; unit: string }> = Array.isArray(payload?.species) ? payload.species : [];
+                if (!list.length) {
+                    popup.setContent(`<b>${timeStr}</b><br>${baseLine}`);
+                    return;
+                }
+                const lines = list.map((sp) => {
+                    const val = Number.isFinite(sp.concentration) ? Number(sp.concentration).toFixed(2) : '--';
+                    const spName = this.escapeHtml(sp.type);
+                    const spUnit = this.escapeHtml(sp.unit || '');
+                    const label = sp.type === this.gas_name ? `<b>${spName}</b>` : spName;
+                    return `${label}: <b>${this.escapeHtml(val)}</b> ${spUnit}`;
+                });
+                popup.setContent(`<b>${timeStr}</b><br>${lines.join('<br>')}`);
+            } catch (_) {
+                if (popup.isOpen()) {
+                    popup.setContent(`<b>${timeStr}</b><br>${baseLine}`);
+                }
+            }
         });
     }
 

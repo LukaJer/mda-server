@@ -6,6 +6,9 @@ export class Slider {
     private data_map: Map<string, any> | null = null;
     private map: L.Map;
     private popup: L.Popup | null = null;
+    private fetchTimer: any = null;
+    private fetchController: AbortController | null = null;
+    private activeDateKey: string | null = null;
 
     constructor(
         slider_id: string,
@@ -39,32 +42,90 @@ export class Slider {
     }
 
     private hidePopup() {
+        if (this.fetchTimer) {
+            clearTimeout(this.fetchTimer);
+            this.fetchTimer = null;
+        }
+        if (this.fetchController) {
+            this.fetchController.abort();
+            this.fetchController = null;
+        }
+        this.activeDateKey = null;
         if (this.popup) {
             this.map.closePopup(this.popup);
             this.popup = null;
         }
     }
 
-    private updatePopup(index: number) {
-        if (this.data_map) {
-            const dateKeys = Array.from(this.data_map.keys());
-            const selectedDate = dateKeys[index];
-            const data = this.data_map.get(selectedDate);
-            if (!data) return;
+    private escapeHtml(val: unknown): string {
+        return String(val ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
 
-            const pop_up_content = `${selectedDate}<br>${this.gas_name}: <b>${data.concentration.toFixed(3)}</b>${data.unit}`
-    
-            if (this.popup) {
-                this.popup.setLatLng([data.latitude, data.longitude])
-                          .setContent(pop_up_content)
-                          .openOn(this.map);
-            } else {
-                this.popup = L.popup()
-                             .setLatLng([data.latitude, data.longitude])
-                             .setContent(pop_up_content)
-                             .openOn(this.map);
-            }
-            this.map.panTo(new L.LatLng(data.latitude, data.longitude));
+    private formatTimeHHMM(datetimeStr: string): string {
+        if (!datetimeStr) return '';
+        const match = String(datetimeStr).match(/T(\d{2}:\d{2})/);
+        if (match) return match[1];
+        const d = new Date(datetimeStr);
+        if (!Number.isNaN(d.getTime())) {
+            return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
         }
+        return String(datetimeStr);
+    }
+
+    private updatePopup(index: number) {
+        if (!this.data_map) return;
+        const dateKeys = Array.from(this.data_map.keys());
+        const selectedDate = dateKeys[index];
+        const data = this.data_map.get(selectedDate);
+        if (!data || !Number.isFinite(data.latitude) || !Number.isFinite(data.longitude)) return;
+
+        this.activeDateKey = selectedDate;
+        const timeStr = this.escapeHtml(this.formatTimeHHMM(selectedDate));
+        const concStr = Number.isFinite(data.concentration) ? Number(data.concentration).toFixed(2) : '--';
+        const baseLine = `<b>${this.escapeHtml(this.gas_name)}</b>: <b>${this.escapeHtml(concStr)}</b> ${this.escapeHtml(data.unit || '')}`;
+        const initialContent = `<b>${timeStr}</b><br>${baseLine}`;
+
+        if (this.popup) {
+            this.popup.setLatLng([data.latitude, data.longitude])
+                      .setContent(initialContent)
+                      .openOn(this.map);
+        } else {
+            this.popup = L.popup()
+                         .setLatLng([data.latitude, data.longitude])
+                         .setContent(initialContent)
+                         .openOn(this.map);
+        }
+        this.map.panTo(new L.LatLng(data.latitude, data.longitude));
+
+        if (this.fetchTimer) clearTimeout(this.fetchTimer);
+        if (this.fetchController) {
+            this.fetchController.abort();
+            this.fetchController = null;
+        }
+        this.fetchTimer = setTimeout(async () => {
+            const ctrl = new AbortController();
+            this.fetchController = ctrl;
+            try {
+                const resp = await fetch(`/api/measurement/at?datetime=${encodeURIComponent(selectedDate)}`, { signal: ctrl.signal });
+                if (!resp.ok || this.activeDateKey !== selectedDate || !this.popup || !this.popup.isOpen()) return;
+                const payload = await resp.json();
+                if (this.activeDateKey !== selectedDate || !this.popup || !this.popup.isOpen()) return;
+                const list: Array<{ type: string; concentration: number; unit: string }> = Array.isArray(payload?.species) ? payload.species : [];
+                if (!list.length) return;
+                const lines = list.map((sp) => {
+                    const val = Number.isFinite(sp.concentration) ? Number(sp.concentration).toFixed(2) : '--';
+                    const spName = this.escapeHtml(sp.type);
+                    const spUnit = this.escapeHtml(sp.unit || '');
+                    const label = sp.type === this.gas_name ? `<b>${spName}</b>` : spName;
+                    return `${label}: <b>${this.escapeHtml(val)}</b> ${spUnit}`;
+                });
+                this.popup.setContent(`<b>${timeStr}</b><br>${lines.join('<br>')}`);
+            } catch (_) {}
+        }, 120);
     }
 }

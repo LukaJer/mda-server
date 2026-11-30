@@ -8,6 +8,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -181,6 +182,12 @@ def default_settings() -> dict:
                 "show_banner": True,
                 "flash_border": True,
                 "jump_to_peak": False,
+                "play_sound": False,
+            },
+            "dashboard_actions": {
+                "show_banner": True,
+                "highlight_cards": True,
+                "flash_border": False,
                 "play_sound": False,
             },
         },
@@ -366,6 +373,10 @@ def load_settings() -> dict:
                     for act in ("show_banner", "flash_border", "jump_to_peak", "play_sound"):
                         if isinstance(a["map_actions"].get(act), bool):
                             base["alerts"]["map_actions"][act] = a["map_actions"][act]
+                if isinstance(a.get("dashboard_actions"), dict):
+                    for act in ("show_banner", "highlight_cards", "flash_border", "play_sound"):
+                        if isinstance(a["dashboard_actions"].get(act), bool):
+                            base["alerts"]["dashboard_actions"][act] = a["dashboard_actions"][act]
             if isinstance(data, dict) and isinstance(data.get("security"), dict):
                 sec = data["security"]
                 epoch_val = sec.get("pin_epoch")
@@ -759,6 +770,50 @@ def create_app() -> Flask:
         return AverageWindMeasurementWithLocation.calculate_average_measurements(
             measurements_with_locations, measurement_request.t)
 
+    @app.get("/api/measurement/at")
+    def get_all_species_at():
+        raw_dt = (request.args.get("datetime") or "").strip()
+        target_dt = ApiHelper.parse_iso_datetime(raw_dt) if raw_dt else None
+        if target_dt is None:
+            return jsonify({"error": "Invalid or missing datetime"}), 400
+        window = datetime.timedelta(seconds=10)
+        rows = db.session.execute(
+            db.select(GasMeasurement)
+            .where(GasMeasurement.datetime >= target_dt - window)
+            .where(GasMeasurement.datetime <= target_dt + window)
+        ).scalars().all()
+
+        nearest = {}
+        for g in rows:
+            val = _finite_float(g.concentration)
+            if val is None or not g.type:
+                continue
+            delta = abs((g.datetime - target_dt).total_seconds())
+            prev = nearest.get(g.type)
+            if prev is None or delta < prev[0]:
+                nearest[g.type] = (delta, {
+                    "type": g.type,
+                    "concentration": val,
+                    "unit": g.unit or "",
+                })
+
+        preferred_order = [
+            "NO", "NO2", "NOx", "O3", "CO",
+            "PM10", "PM4", "PM2.5", "PM1",
+            "CH4", "CH4-LI", "CO2", "CO2-LI", "H2O",
+        ]
+        order_idx = {sp: i for i, sp in enumerate(preferred_order)}
+        species_list = [
+            item[1] for _, item in sorted(
+                nearest.items(),
+                key=lambda kv: (order_idx.get(kv[0], 999), kv[0]),
+            )
+        ]
+        return jsonify({
+            "datetime": target_dt.isoformat(),
+            "species": species_list,
+        })
+
     @app.get("/measurement/gas")
     @timeit
     def get_gas_measurements():
@@ -903,6 +958,8 @@ def create_app() -> Flask:
                 admin_unlocked=_is_admin_session_valid(),
                 campaigns_version=camp_ver,
                 settings_version=sett_ver,
+                storage=_get_storage_status(),
+                recovered_campaigns=app.config.get("RECOVERED_CAMPAIGNS", []),
                 now=now,
                 enable_measurements=recording_enabled)
         else:
@@ -1253,6 +1310,41 @@ def create_app() -> Flask:
         session["unlocked_at"] = time.time()
         return jsonify({"status": "saved"})
 
+    def _get_storage_status() -> dict:
+        db_size_mb = None
+        disk_target = os.path.dirname(__file__)
+        db_uri = app.config.get("SQLALCHEMY_DATABASE_URI", "")
+        if db_uri.startswith("sqlite:///") and db_uri != "sqlite:///:memory:":
+            rel_path = db_uri[len("sqlite:///"):]
+            candidates = [
+                rel_path,
+                os.path.join(app.instance_path, rel_path),
+                os.path.join(os.path.dirname(__file__), "instance", rel_path),
+            ]
+            for p in candidates:
+                if os.path.exists(p):
+                    db_size_mb = round(os.path.getsize(p) / (1024 * 1024), 2)
+                    disk_target = os.path.dirname(os.path.abspath(p)) or disk_target
+                    break
+        try:
+            du = shutil.disk_usage(disk_target)
+            total_gb = round(du.total / (1024 ** 3), 2)
+            free_gb = round(du.free / (1024 ** 3), 2)
+            free_pct = round((du.free / du.total) * 100.0, 1) if du.total > 0 else 0.0
+            low_disk = free_pct < 10.0
+        except OSError:
+            total_gb = None
+            free_gb = None
+            free_pct = None
+            low_disk = False
+        return {
+            "db_size_mb": db_size_mb,
+            "total_gb": total_gb,
+            "free_gb": free_gb,
+            "free_pct": free_pct,
+            "low_disk": low_disk,
+        }
+
     @app.get('/api/logs')
     def api_logs():
         denied = _require_admin_pin()
@@ -1286,23 +1378,12 @@ def create_app() -> Flask:
             if s
         })
 
-        db_size_mb = None
-        db_uri = app.config.get("SQLALCHEMY_DATABASE_URI", "")
-        if db_uri.startswith("sqlite:///") and db_uri != "sqlite:///:memory:":
-            rel_path = db_uri[len("sqlite:///"):]
-            candidates = [
-                rel_path,
-                os.path.join(app.instance_path, rel_path),
-                os.path.join(os.path.dirname(__file__), "instance", rel_path),
-            ]
-            for p in candidates:
-                if os.path.exists(p):
-                    db_size_mb = round(os.path.getsize(p) / (1024 * 1024), 2)
-                    break
+        storage = _get_storage_status()
 
         return jsonify({
             "recording_enabled": app.config.get("ACCEPT_MEASUREMENT_DATA", True),
-            "db_size_mb": db_size_mb,
+            "db_size_mb": storage["db_size_mb"],
+            "storage": storage,
             "sensors": recent_sensors,
             "logs": [
                 {
@@ -1313,6 +1394,40 @@ def create_app() -> Flask:
                 }
                 for lg in rows
             ],
+        })
+
+    @app.post('/api/logs/prune')
+    def api_logs_prune():
+        denied = _require_admin_pin()
+        if denied is not None:
+            return denied
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Request must be a JSON object"}), 400
+        raw_days = payload.get("days", 7)
+        if isinstance(raw_days, bool):
+            return jsonify({"error": "days must be an integer between 1 and 365"}), 400
+        try:
+            days = int(raw_days)
+        except (TypeError, ValueError):
+            return jsonify({"error": "days must be an integer between 1 and 365"}), 400
+        if not (1 <= days <= 365):
+            return jsonify({"error": "days must be between 1 and 365"}), 400
+
+        cutoff = datetime.datetime.now() - datetime.timedelta(days=days)
+        res = db.session.execute(db.delete(Log).where(Log.datetime < cutoff))
+        deleted = res.rowcount or 0
+        db.session.commit()
+        if db.engine.dialect.name == "sqlite":
+            try:
+                db.session.execute(db.text("PRAGMA wal_checkpoint(TRUNCATE);"))
+                db.session.commit()
+            except Exception:
+                pass
+        return jsonify({
+            "deleted": deleted,
+            "days": days,
+            "storage": _get_storage_status(),
         })
 
     terminal_lock = threading.Lock()
@@ -1527,6 +1642,13 @@ def create_app() -> Flask:
                             if not isinstance(a["map_actions"][act], bool):
                                 return {"error": f"alerts.map_actions.{act} must be a boolean"}, 400
                             known_act[act] = a["map_actions"][act]
+                if isinstance(a.get("dashboard_actions"), dict):
+                    known_dash = current["alerts"]["dashboard_actions"]
+                    for act in ("show_banner", "highlight_cards", "flash_border", "play_sound"):
+                        if act in a["dashboard_actions"]:
+                            if not isinstance(a["dashboard_actions"][act], bool):
+                                return {"error": f"alerts.dashboard_actions.{act} must be a boolean"}, 400
+                            known_dash[act] = a["dashboard_actions"][act]
 
             save_settings(current)
         _notify_live_update(bump_settings=True)
@@ -2195,6 +2317,39 @@ def create_app() -> Flask:
             startup_max_ids[key] = db.session.execute(
                 db.select(db.func.max(model_cls.id))
             ).scalar() or 0
+
+        # Recover any orphaned campaigns left open across an unexpected shutdown/reboot
+        recovered = []
+        dangling = db.session.execute(
+            db.select(Campaign).where(Campaign.end.is_(None))
+        ).scalars().all()
+        if dangling:
+            boot_now = datetime.datetime.now().replace(microsecond=0)
+            for oc in dangling:
+                latest_candidates = []
+                for model_cls in (GasMeasurement, LocationMeasurement, WindMeasurement):
+                    mx = db.session.execute(
+                        db.select(db.func.max(model_cls.datetime))
+                        .where(model_cls.datetime >= oc.start)
+                        .where(model_cls.datetime <= boot_now)
+                    ).scalar()
+                    if mx is not None:
+                        latest_candidates.append(mx)
+                closed_at = (max(latest_candidates) if latest_candidates else oc.start).replace(microsecond=0)
+                oc.end = closed_at
+                cname = oc.name or f"Campaign #{oc.id}"
+                db.session.add(Log(
+                    datetime=boot_now,
+                    sensor="Server",
+                    description=f"Recovered orphaned campaign #{oc.id} ({cname}) -> closed at {closed_at.isoformat()}",
+                ))
+                recovered.append({
+                    "id": oc.id,
+                    "name": cname,
+                    "closed_at": closed_at.strftime('%Y.%m.%d %H:%M:%S'),
+                })
+            db.session.commit()
+        app.config["RECOVERED_CAMPAIGNS"] = recovered
 
     return app
 
