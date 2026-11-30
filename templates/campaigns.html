@@ -851,7 +851,7 @@
                     {{ rc.name }} (closed at {{ rc.closed_at }}){% if not loop.last %}, {% endif %}
                 {% endfor %}
             </div>
-            <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('recovered-campaigns-banner').style.display='none'">Dismiss</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('recovered-campaigns-banner').style.display='none'; fetch('/api/recovered-campaigns/dismiss', { method: 'POST' }).catch(() => {});">Dismiss</button>
         </div>
         {% endif %}
 
@@ -1204,12 +1204,7 @@
                                     <strong>Show alert banner</strong>
                                     <small>Top floating banner with active species &amp; value</small>
                                 </div>
-                                <div class="alert-action-col">
-                                    <label class="toggle-switch" title="Map: Show alert banner">
-                                        <input type="checkbox" id="set-action-banner" checked>
-                                        <span class="toggle-slider"></span>
-                                    </label>
-                                </div>
+                                <div class="alert-action-col">&mdash;</div>
                                 <div class="alert-action-col">
                                     <label class="toggle-switch" title="Dashboard: Show alert banner">
                                         <input type="checkbox" id="set-dash-action-banner" checked>
@@ -2366,8 +2361,6 @@
             syncTriggerModeUI();
 
             const actions = a.map_actions || {};
-            const bannerEl = document.getElementById('set-action-banner');
-            if (bannerEl) bannerEl.checked = actions.show_banner !== false;
             const borderEl = document.getElementById('set-action-border');
             if (borderEl) borderEl.checked = actions.flash_border !== false;
             const jumpEl = document.getElementById('set-action-jump');
@@ -2647,7 +2640,6 @@
                     species_enabled,
                     thresholds,
                     map_actions: {
-                        show_banner: Boolean(document.getElementById('set-action-banner')?.checked),
                         flash_border: Boolean(document.getElementById('set-action-border')?.checked),
                         jump_to_peak: Boolean(document.getElementById('set-action-jump')?.checked),
                         play_sound: Boolean(document.getElementById('set-action-sound')?.checked),

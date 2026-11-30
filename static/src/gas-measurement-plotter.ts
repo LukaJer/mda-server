@@ -118,7 +118,7 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
                 this.numeric_dispaly.updateValue(last.concentration);
             }
             if (this.focus && Number.isFinite(last.latitude) && Number.isFinite(last.longitude)) {
-                this.map.panTo(new L.LatLng(last.latitude, last.longitude));
+                this.map.panTo(new L.LatLng(last.latitude, last.longitude), { animate: false });
             }
         }
         this.onBatchUpdate?.();
@@ -277,8 +277,20 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
         return this.alertConfig.threshold;
     }
 
+    isInAlertCooldown(): boolean {
+        return Boolean(
+            this.alertConfig.enabled &&
+            this.alertConfig.threshold !== null &&
+            this.alertConfig.threshold > 0 &&
+            this.sectionTriggered
+        );
+    }
+
     isAlertActive(): boolean {
         if (!this.alertConfig.enabled || this.alertConfig.threshold === null || this.alertConfig.threshold <= 0) {
+            return false;
+        }
+        if (this.belowCount > 0) {
             return false;
         }
         if (this.sectionTriggered) {

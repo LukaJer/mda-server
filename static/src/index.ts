@@ -37,7 +37,6 @@ declare var alertSettings: {
     species_enabled?: { [key: string]: boolean };
     thresholds?: { [key: string]: number | null };
     map_actions?: {
-        show_banner?: boolean;
         flash_border?: boolean;
         jump_to_peak?: boolean;
         play_sound?: boolean;
@@ -192,8 +191,8 @@ async function main() {
     const casingPane = map.createPane('trackCasingPane');
     casingPane.style.zIndex = '399';
     casingPane.style.pointerEvents = 'none';
-    const casingRenderer = L.canvas({ padding: 0.5, pane: 'trackCasingPane' });
-    const canvasRenderer = L.canvas({ padding: 0.5 });
+    const casingRenderer = L.canvas({ padding: 0.1, pane: 'trackCasingPane' });
+    const canvasRenderer = L.canvas({ padding: 0.1 });
 
     const loadingEl = document.getElementById('track-loading');
     const loadingTextEl = document.getElementById('track-loading-text');
@@ -219,28 +218,42 @@ async function main() {
         isLive
     );
 
-    const mapAlertBanner = document.getElementById('map-alert-banner');
+    interface PillAlertState {
+        lastDatetime: string | null;
+        consecutiveExceedances: number;
+        belowCount: number;
+        exceedanceStartMs: number | null;
+        wasAlertActive: boolean;
+    }
+    const pillAlertStates: { [gas: string]: PillAlertState } = {};
+
     const mapAlertFrame = document.getElementById('map-alert-frame');
-    const plotterAlertState = new Map<GasMeasurementPlotter, { wasAlertActive: boolean; snoozed: boolean }>();
+    const gasConcentrationDisplay = document.getElementById('gas-concentration-display');
+    const plotterAlertState = new Map<GasMeasurementPlotter, { wasAlertActive: boolean; suppressInitialAlert: boolean }>();
     let lastBeepMs = 0;
 
-    function getPlotterAlertState(plotter: GasMeasurementPlotter): { wasAlertActive: boolean; snoozed: boolean } {
+    function getPlotterAlertState(plotter: GasMeasurementPlotter): { wasAlertActive: boolean; suppressInitialAlert: boolean } {
         let state = plotterAlertState.get(plotter);
         if (!state) {
-            state = { wasAlertActive: false, snoozed: false };
+            state = { wasAlertActive: false, suppressInitialAlert: true };
             plotterAlertState.set(plotter, state);
         }
         return state;
     }
 
-    mapAlertBanner?.addEventListener('click', () => {
-        if (active_plotter) {
-            getPlotterAlertState(active_plotter).snoozed = true;
-        }
-        if (mapAlertBanner) {
-            mapAlertBanner.style.display = 'none';
-        }
-    });
+    function setGasPillAlertState(gasName: string, active: boolean, triggerPulse: boolean) {
+        document.querySelectorAll<HTMLElement>('.gas-pill').forEach((pill) => {
+            if (pill.dataset.gas !== gasName) return;
+            pill.classList.toggle('alert', active);
+            if (!active) {
+                pill.classList.remove('alert-pulse');
+            } else if (triggerPulse) {
+                pill.classList.remove('alert-pulse');
+                void pill.offsetWidth;
+                pill.classList.add('alert-pulse');
+            }
+        });
+    }
 
     let sharedAudioCtx: AudioContext | null = null;
     let audioUnlocked = false;
@@ -325,37 +338,33 @@ async function main() {
     function updatePeakAndAlertUI(plotter: GasMeasurementPlotter | null) {
         if (!plotter || active_plotter !== plotter) return;
         const state = getPlotterAlertState(plotter);
-        const unit = unitFor(plotter.gas_name);
 
         const actions = (typeof alertSettings !== 'undefined' && alertSettings?.map_actions) ? alertSettings.map_actions : {};
-        const showBanner = actions.show_banner !== false;
         const flashBorder = actions.flash_border !== false;
         const autoJump = Boolean(actions.jump_to_peak);
         const playSound = Boolean(actions.play_sound);
         const alertNow = plotter.isAlertActive();
-        const thresh = plotter.getAlertThreshold();
-        const exc = plotter.getExceedanceCount();
 
         if (isLive) {
-            if (!alertNow) {
-                state.snoozed = false;
+            if (!state.suppressInitialAlert && !alertNow && !plotter.isInAlertCooldown()) {
                 state.wasAlertActive = false;
             }
-            if (mapAlertBanner) {
-                if (alertNow && showBanner && !state.snoozed && plotter.previous_measurement) {
-                    const cur = plotter.previous_measurement.concentration;
-                    const curStr = Number.isFinite(cur) ? (Math.abs(cur) >= 100 ? cur.toFixed(1) : cur.toFixed(2)) : '--';
-                    mapAlertBanner.textContent = `\u26A0 HIGH ${plotter.gas_name}: ${curStr} ${unit} (limit ${thresh} ${unit}) \u00d7`;
-                    mapAlertBanner.style.display = 'block';
-                } else {
-                    mapAlertBanner.style.display = 'none';
+            const prevWasAlertActive = state.wasAlertActive;
+            const silent = plotter.isCatchingUp || state.suppressInitialAlert;
+            const shouldShowFrame = alertNow && flashBorder;
+            if (mapAlertFrame) {
+                mapAlertFrame.style.display = shouldShowFrame ? 'block' : 'none';
+                if (!shouldShowFrame) {
+                    mapAlertFrame.classList.remove('pulse');
                 }
             }
-            if (mapAlertFrame) {
-                mapAlertFrame.style.display = (alertNow && flashBorder) ? 'block' : 'none';
-            }
-            if (alertNow && !plotter.isCatchingUp) {
-                if (!state.wasAlertActive) {
+            if (alertNow) {
+                if (!silent && !prevWasAlertActive) {
+                    if (mapAlertFrame && shouldShowFrame) {
+                        mapAlertFrame.classList.remove('pulse');
+                        void mapAlertFrame.offsetWidth;
+                        mapAlertFrame.classList.add('pulse');
+                    }
                     if (playSound) {
                         playAlertBeep();
                     }
@@ -370,14 +379,20 @@ async function main() {
                 }
                 state.wasAlertActive = true;
             }
+            setGasPillAlertState(
+                plotter.gas_name,
+                alertNow,
+                alertNow && !silent && !prevWasAlertActive
+            );
+            gasConcentrationDisplay?.classList.toggle('alert', alertNow);
         } else {
-            if (mapAlertBanner) {
-                mapAlertBanner.style.display = 'none';
-            }
             if (mapAlertFrame) {
                 mapAlertFrame.style.display = 'none';
+                mapAlertFrame.classList.remove('pulse');
             }
             state.wasAlertActive = alertNow;
+            setGasPillAlertState(plotter.gas_name, false, false);
+            gasConcentrationDisplay?.classList.remove('alert');
         }
     }
 
@@ -435,6 +450,7 @@ async function main() {
             if (active_plotter === plotter && isLive) {
                 setTrackLoading(false);
                 updatePeakAndAlertUI(plotter);
+                getPlotterAlertState(plotter).suppressInitialAlert = false;
             }
         };
         plotter.onFinished = () => {
@@ -490,6 +506,11 @@ async function main() {
         const seq = ++switchSeq;
 
         if (active_plotter) {
+            const prevGas = active_plotter.gas_name;
+            const prevWasActive = getPlotterAlertState(active_plotter).wasAlertActive;
+            if (pillAlertStates[prevGas]) {
+                pillAlertStates[prevGas].wasAlertActive = prevWasActive;
+            }
             active_plotter.stopPlotting();
             if (active_plotter.focus) {
                 active_plotter.setFocus(false);
@@ -498,12 +519,11 @@ async function main() {
             active_plotter = null;
         }
         map.closePopup();
-        if (mapAlertBanner) {
-            mapAlertBanner.style.display = 'none';
-        }
         if (mapAlertFrame) {
             mapAlertFrame.style.display = 'none';
+            mapAlertFrame.classList.remove('pulse');
         }
+        gasConcentrationDisplay?.classList.remove('alert');
 
         setTrackLoading(true, `Loading ${selectedLayerKey}...`);
         const nextPlotter = await getOrCreatePlotter(selectedLayerKey);
@@ -513,6 +533,11 @@ async function main() {
         }
 
         active_plotter = nextPlotter;
+        if (pillAlertStates[selectedLayerKey]?.wasAlertActive) {
+            const nextState = getPlotterAlertState(active_plotter);
+            nextState.wasAlertActive = true;
+            nextState.suppressInitialAlert = true;
+        }
         active_plotter.show(true);
         if (isFocused) {
             active_plotter.setFocus(true);
@@ -560,6 +585,115 @@ async function main() {
             updatePeakAndAlertUI(active_plotter);
         } else {
             setTrackLoading(false);
+        }
+    }
+
+    if (isLive) {
+        let liveSource: EventSource | null = null;
+        let sseFailCount = 0;
+        let pollTimer: number | null = null;
+
+        const processLiveGasSnapshot = (gasMap: any) => {
+            if (!gasMap || typeof gasMap !== 'object') return;
+            const cfg = typeof alertSettings !== 'undefined' ? alertSettings : null;
+            if (!cfg || !cfg.enabled) {
+                document.querySelectorAll<HTMLElement>('.gas-pill').forEach((pill) => {
+                    const g = pill.dataset.gas;
+                    if (g && (!active_plotter || active_plotter.gas_name !== g)) {
+                        setGasPillAlertState(g, false, false);
+                    }
+                });
+                return;
+            }
+            const triggerMode = cfg.trigger_mode === 'duration' ? 'duration' : 'consecutive';
+            const requiredCount = Math.max(1, Number(cfg.consecutive_count) || 3);
+            const requiredSec = Math.max(1, Number(cfg.duration_seconds) || 10);
+
+            for (const [species, rawReading] of Object.entries(gasMap)) {
+                if (active_plotter && active_plotter.gas_name === species) continue;
+                const reading = rawReading as any;
+                if (!reading || typeof reading.concentration !== 'number' || !Number.isFinite(reading.concentration)) continue;
+
+                const speciesEnabled = !cfg.species_enabled || cfg.species_enabled[species] !== false;
+                const threshold = Number(cfg.thresholds?.[species]);
+                if (!speciesEnabled || !Number.isFinite(threshold) || threshold <= 0) {
+                    delete pillAlertStates[species];
+                    setGasPillAlertState(species, false, false);
+                    continue;
+                }
+
+                let st = pillAlertStates[species];
+                if (!st) {
+                    st = {
+                        lastDatetime: null,
+                        consecutiveExceedances: 0,
+                        belowCount: 0,
+                        exceedanceStartMs: null,
+                        wasAlertActive: false,
+                    };
+                    pillAlertStates[species] = st;
+                }
+
+                const dt = typeof reading.datetime === 'string' ? reading.datetime : null;
+                if (dt && dt === st.lastDatetime) continue;
+                st.lastDatetime = dt;
+
+                const readingMs = dt ? (Date.parse(dt) || Date.now()) : Date.now();
+                if (reading.concentration > threshold) {
+                    st.belowCount = 0;
+                    st.consecutiveExceedances += 1;
+                    if (st.exceedanceStartMs === null) st.exceedanceStartMs = readingMs;
+                } else {
+                    st.belowCount += 1;
+                    st.consecutiveExceedances = 0;
+                    st.exceedanceStartMs = null;
+                }
+
+                const isAbove = st.belowCount === 0 && (
+                    triggerMode === 'duration'
+                        ? (st.exceedanceStartMs !== null && (readingMs - st.exceedanceStartMs) >= requiredSec * 1000)
+                        : st.consecutiveExceedances >= requiredCount
+                );
+                const triggerPulse = isAbove && !st.wasAlertActive;
+                st.wasAlertActive = isAbove;
+                setGasPillAlertState(species, isAbove, triggerPulse);
+            }
+        };
+
+        const startLivePollingFallback = () => {
+            if (pollTimer !== null) return;
+            const pollOnce = async () => {
+                try {
+                    const res = await fetch('/api/live');
+                    if (res.ok) {
+                        const data = await res.json();
+                        processLiveGasSnapshot(data?.gas);
+                    }
+                } catch (e) {}
+            };
+            pollOnce();
+            pollTimer = window.setInterval(pollOnce, 2000);
+        };
+
+        if (typeof EventSource !== 'undefined') {
+            liveSource = new EventSource('/api/live/stream');
+            liveSource.onmessage = (ev) => {
+                sseFailCount = 0;
+                try {
+                    const data = JSON.parse(ev.data);
+                    processLiveGasSnapshot(data?.gas);
+                } catch (e) {}
+            };
+            liveSource.onerror = () => {
+                sseFailCount += 1;
+                if (sseFailCount >= 3 && liveSource) {
+                    liveSource.close();
+                    liveSource = null;
+                    startLivePollingFallback();
+                }
+            };
+        } else {
+            startLivePollingFallback();
         }
     }
 

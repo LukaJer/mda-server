@@ -182,7 +182,6 @@ def default_settings() -> dict:
                 "H2O": 80.0,
             },
             "map_actions": {
-                "show_banner": True,
                 "flash_border": True,
                 "jump_to_peak": False,
                 "play_sound": False,
@@ -379,7 +378,7 @@ def load_settings() -> dict:
                             elif isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val > 0:
                                 base["alerts"]["thresholds"][sp] = float(val)
                 if isinstance(a.get("map_actions"), dict):
-                    for act in ("show_banner", "flash_border", "jump_to_peak", "play_sound"):
+                    for act in ("flash_border", "jump_to_peak", "play_sound"):
                         if isinstance(a["map_actions"].get(act), bool):
                             base["alerts"]["map_actions"][act] = a["map_actions"][act]
                 if isinstance(a.get("dashboard_actions"), dict):
@@ -934,6 +933,11 @@ def create_app() -> Flask:
             map_settings=m_settings,
             alert_settings=load_settings()["alerts"],
         )
+
+    @app.post('/api/recovered-campaigns/dismiss')
+    def api_dismiss_recovered_campaigns():
+        app.config["RECOVERED_CAMPAIGNS"] = []
+        return jsonify({"ok": True})
 
     @app.route('/campaign',  methods=['POST', 'GET'])
     def campaign():
@@ -1673,7 +1677,7 @@ def create_app() -> Flask:
                             known[sp] = num
                 if isinstance(a.get("map_actions"), dict):
                     known_act = current["alerts"]["map_actions"]
-                    for act in ("show_banner", "flash_border", "jump_to_peak", "play_sound"):
+                    for act in ("flash_border", "jump_to_peak", "play_sound"):
                         if act in a["map_actions"]:
                             if not isinstance(a["map_actions"][act], bool):
                                 return {"error": f"alerts.map_actions.{act} must be a boolean"}, 400

@@ -149,6 +149,24 @@ Map Display
             border-color: #0284c7;
             color: #ffffff;
         }
+        .gas-pill.alert {
+            background: #dc2626;
+            border-color: #dc2626;
+            color: #ffffff;
+        }
+        .gas-pill.active.alert {
+            background: #b91c1c;
+            border-color: #0284c7;
+            box-shadow: 0 0 0 2px #0284c7;
+            color: #ffffff;
+        }
+        .gas-pill.alert-pulse {
+            animation: pillAlertPulse 0.7s ease-in-out 5;
+        }
+        @keyframes pillAlertPulse {
+            0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.75); transform: scale(1); }
+            50% { box-shadow: 0 0 0 8px rgba(220, 38, 38, 0); transform: scale(1.06); }
+        }
         #gas-selector {
             display: none;
         }
@@ -164,33 +182,10 @@ Map Display
             font-variant-numeric: tabular-nums;
             white-space: nowrap;
         }
-        #map-alert-banner {
-            position: fixed;
-            top: 14px;
-            left: 50%;
-            transform: translateX(-50%);
-            z-index: 1001;
-            display: none;
-            width: max-content;
-            max-width: calc(100vw - 24px);
-            padding: 12px 24px;
-            border-radius: 999px;
+        #gas-concentration-display.alert {
             background: #dc2626;
+            border-color: #b91c1c;
             color: #ffffff;
-            border: 2px solid #ffffff;
-            box-shadow: 0 6px 22px rgba(220, 38, 38, 0.45);
-            font-size: 1.08rem;
-            font-weight: 800;
-            letter-spacing: 0.01em;
-            white-space: normal;
-            text-align: center;
-            pointer-events: auto;
-            cursor: pointer;
-            animation: mapAlertPulse 0.85s ease-in-out infinite;
-        }
-        @keyframes mapAlertPulse {
-            0%, 100% { box-shadow: 0 6px 22px rgba(220, 38, 38, 0.45), 0 0 0 0 rgba(239, 68, 68, 0.55); background: #dc2626; }
-            50% { box-shadow: 0 6px 28px rgba(220, 38, 38, 0.65), 0 0 0 10px rgba(239, 68, 68, 0.25); background: #b91c1c; }
         }
         #map-alert-frame {
             position: fixed;
@@ -202,8 +197,9 @@ Map Display
             pointer-events: none;
             display: none;
             border: 12px solid rgba(220, 38, 38, 0.95);
-            box-shadow: inset 0 0 60px rgba(220, 38, 38, 0.6), inset 0 0 18px rgba(239, 68, 68, 0.85);
-            animation: mapBorderPulse 0.85s ease-in-out infinite;
+        }
+        #map-alert-frame.pulse {
+            animation: mapBorderPulse 0.85s ease-in-out 4;
         }
         @keyframes mapBorderPulse {
             0%, 100% { opacity: 1; }
@@ -268,11 +264,6 @@ Map Display
                 padding: 7px 12px;
                 font-size: 0.85rem;
             }
-            #map-alert-banner {
-                padding: 10px 16px;
-                border-radius: 16px;
-                font-size: 0.95rem;
-            }
         }
     </style>
 </head>
@@ -286,7 +277,6 @@ Map Display
         <span class="track-spinner"></span>
         <span id="track-loading-text">Loading track...</span>
     </div>
-    <div id="map-alert-banner" role="alert" title="Click to dismiss for current alert"></div>
     <div id="map-alert-frame" aria-hidden="true"></div>
     {% endif %}
     <div id="map"></div>

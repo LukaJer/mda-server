@@ -62,6 +62,7 @@ export class MeasurementPlotter {
         const poll = async () => {
             if (!this.isPolling || gen !== this.pollGeneration) return;
 
+            const pollStart = performance.now();
             const ctrl = new AbortController();
             this.abortController = ctrl;
 
@@ -112,7 +113,9 @@ export class MeasurementPlotter {
             }
 
             if (this.isPolling && gen === this.pollGeneration) {
-                this.interval_id = setTimeout(poll, this.currentInterval);
+                const elapsed = performance.now() - pollStart;
+                const delay = this.currentInterval === 0 ? 0 : Math.max(0, this.currentInterval - elapsed);
+                this.interval_id = setTimeout(poll, delay);
             }
         };
         poll();
