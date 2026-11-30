@@ -10,10 +10,19 @@ export const COLOR_PALETTES: { [key: string]: string[] } = {
     turbo:   ['#30123B', '#4662D7', '#36AAF9', '#1AE4B6', '#72FE5E', '#C8EF34', '#FABA39', '#F66B19', '#7A0403'],
 };
 
+export interface AlertConfig {
+    enabled: boolean;
+    triggerMode: 'count' | 'duration';
+    consecutiveCount: number;
+    durationSeconds: number;
+    threshold: number | null;
+}
+
 export class GasMeasurementPlotter extends MeasurementPlotter {
     map: L.Map
     casing_layer: L.FeatureGroup
     gas_measurement_layer: L.FeatureGroup
+    hotspot_layer: L.FeatureGroup
     marker: L.Marker
     gas_name: string;
     focus: boolean = false;
@@ -27,6 +36,18 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
     private is_visible: boolean = false;
     private renderer: L.Canvas;
     private casingRenderer: L.Canvas;
+    private alertConfig: AlertConfig;
+    private peakMeasurement: any | null = null;
+    private peakMarker: L.Marker | null = null;
+    private peakDirty: boolean = false;
+    private consecutiveExceedances: number = 0;
+    private exceedanceStartMs: number | null = null;
+    private lastReadingMs: number = 0;
+    private exceedanceCount: number = 0;
+    private activeSectionMarker: L.Marker | null = null;
+    private activeSectionPeak: any | null = null;
+    private activeSectionPoints: number = 0;
+    public onBatchUpdate?: () => void;
 
 
     constructor(
@@ -42,7 +63,8 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
             end_datetime: Date | null = null,
             palette: string = 'default',
             renderer?: L.Canvas,
-            casingRenderer?: L.Canvas
+            casingRenderer?: L.Canvas,
+            alertConfig?: AlertConfig
         ) {
         super(start_datetime, end_datetime, 'gas');
         this.colors = COLOR_PALETTES[palette] || COLOR_PALETTES.default;
@@ -52,7 +74,9 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
         this.renderer = renderer || L.canvas({ padding: 0.5 });
         this.casing_layer = L.featureGroup();
         this.gas_measurement_layer = L.featureGroup();
+        this.hotspot_layer = L.featureGroup();
         this.gas_name = type;
+        this.alertConfig = alertConfig || { enabled: false, triggerMode: 'count', consecutiveCount: 3, durationSeconds: 10, threshold: null };
 
         this.minimum_concentration = minimum_concentration;
         this.maximum_concentration = maximum_concentration;
@@ -71,6 +95,10 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
     protected onBatchPlotted(): void {
         const last = this.previous_measurement;
         if (!last) return;
+        if (this.peakDirty && this.peakMeasurement) {
+            this.peakDirty = false;
+            this.updatePeakMarker(this.peakMeasurement);
+        }
         if (this.is_visible) {
             this.updateMarkerPosition(last);
             if (this.slider.gas_name == this.gas_name) {
@@ -82,6 +110,73 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
             if (this.focus && Number.isFinite(last.latitude) && Number.isFinite(last.longitude)) {
                 this.map.panTo(new L.LatLng(last.latitude, last.longitude));
             }
+        }
+        this.onBatchUpdate?.();
+    }
+
+    private formatTimeHHMM(datetimeStr: string): string {
+        if (!datetimeStr) return '';
+        const match = String(datetimeStr).match(/T(\d{2}:\d{2})/);
+        if (match) return match[1];
+        const d = new Date(datetimeStr);
+        if (!Number.isNaN(d.getTime())) {
+            return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        }
+        return String(datetimeStr);
+    }
+
+    private updatePeakMarker(peak: any): void {
+        const latlng: L.LatLngExpression = [peak.latitude, peak.longitude];
+        const valStr = Number(peak.concentration).toFixed(2);
+        const timeStr = this.formatTimeHHMM(peak.datetime);
+        const popupHtml = `<b>&#9733; Peak ${this.gas_name}</b><br><b>${valStr}</b> ${this.unit}<br>${timeStr}`;
+        if (!this.peakMarker) {
+            const icon = L.divIcon({
+                className: '',
+                html: '<div class="peak-pin" title="Peak concentration">&#9733;</div>',
+                iconSize: [26, 26],
+                iconAnchor: [13, 13],
+            });
+            this.peakMarker = L.marker(latlng, { icon, zIndexOffset: 500 });
+            this.peakMarker.bindPopup(popupHtml);
+            this.peakMarker.addTo(this.hotspot_layer);
+        } else {
+            this.peakMarker.setLatLng(latlng);
+            this.peakMarker.setPopupContent(popupHtml);
+        }
+    }
+
+    getPeakMeasurement(): any | null {
+        return this.peakMeasurement;
+    }
+
+    getExceedanceCount(): number {
+        return this.exceedanceCount;
+    }
+
+    getAlertThreshold(): number | null {
+        return this.alertConfig.threshold;
+    }
+
+    isAlertActive(): boolean {
+        if (!this.alertConfig.enabled || this.alertConfig.threshold === null || this.alertConfig.threshold <= 0) {
+            return false;
+        }
+        if (this.alertConfig.triggerMode === 'duration') {
+            return (
+                this.exceedanceStartMs !== null &&
+                (this.lastReadingMs - this.exceedanceStartMs) >= this.alertConfig.durationSeconds * 1000
+            );
+        }
+        return this.consecutiveExceedances >= this.alertConfig.consecutiveCount;
+    }
+
+    jumpToPeak(): void {
+        if (!this.peakMeasurement) return;
+        const latlng = new L.LatLng(this.peakMeasurement.latitude, this.peakMeasurement.longitude);
+        this.map.setView(latlng, Math.max(this.map.getZoom(), 16));
+        if (this.peakMarker && this.is_visible) {
+            this.peakMarker.openPopup();
         }
     }
 
@@ -99,6 +194,57 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
             return;
         }
 
+        let isAboveThreshold = false;
+        if (Number.isFinite(measurement.concentration)) {
+            if (!this.peakMeasurement || measurement.concentration > this.peakMeasurement.concentration) {
+                this.peakMeasurement = measurement;
+                this.peakDirty = true;
+            }
+            const thresh = this.alertConfig.threshold;
+            if (this.alertConfig.enabled && thresh !== null && thresh > 0) {
+                const parsedMs = measurement.datetime ? Date.parse(measurement.datetime) : NaN;
+                const readingMs = Number.isFinite(parsedMs) ? parsedMs : Date.now();
+                this.lastReadingMs = readingMs;
+                if (measurement.concentration >= thresh) {
+                    isAboveThreshold = true;
+                    this.consecutiveExceedances += 1;
+                    this.exceedanceCount += 1;
+                    this.activeSectionPoints += 1;
+                    if (this.exceedanceStartMs === null) {
+                        this.exceedanceStartMs = readingMs;
+                    }
+                    if (!this.activeSectionPeak || measurement.concentration > this.activeSectionPeak.concentration) {
+                        this.activeSectionPeak = measurement;
+                    }
+                    if (this.isAlertActive() && this.activeSectionPeak) {
+                        const secPeak = this.activeSectionPeak;
+                        const secLatLng: L.LatLngExpression = [secPeak.latitude, secPeak.longitude];
+                        const secPopup = `<b>&#9888; Alert Section (${this.gas_name})</b><br>Peak: <b>${Number(secPeak.concentration).toFixed(2)}</b> ${this.unit}<br>${this.formatTimeHHMM(secPeak.datetime)} (${this.activeSectionPoints} pts)`;
+                        if (!this.activeSectionMarker) {
+                            const secIcon = L.divIcon({
+                                className: '',
+                                html: '<div class="section-alert-pin" title="Threshold triggered">!</div>',
+                                iconSize: [22, 22],
+                                iconAnchor: [11, 11],
+                            });
+                            this.activeSectionMarker = L.marker(secLatLng, { icon: secIcon, zIndexOffset: 400 });
+                            this.activeSectionMarker.bindPopup(secPopup);
+                            this.activeSectionMarker.addTo(this.hotspot_layer);
+                        } else {
+                            this.activeSectionMarker.setLatLng(secLatLng);
+                            this.activeSectionMarker.setPopupContent(secPopup);
+                        }
+                    }
+                } else {
+                    this.consecutiveExceedances = 0;
+                    this.exceedanceStartMs = null;
+                    this.activeSectionMarker = null;
+                    this.activeSectionPeak = null;
+                    this.activeSectionPoints = 0;
+                }
+            }
+        }
+
         const color = this.getColor(measurement.concentration);
 
         if (
@@ -112,9 +258,9 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
             ];
 
             L.polyline(latlngs, {
-                color: '#0f172a',
-                opacity: 0.85,
-                weight: 8,
+                color: isAboveThreshold ? '#dc2626' : '#0f172a',
+                opacity: isAboveThreshold ? 0.95 : 0.85,
+                weight: isAboveThreshold ? 12 : 8,
                 interactive: false,
                 renderer: this.casingRenderer,
             }).addTo(this.casing_layer);
@@ -222,11 +368,13 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
         if (show) {
             this.map.addLayer(this.casing_layer);
             this.map.addLayer(this.gas_measurement_layer);
+            this.map.addLayer(this.hotspot_layer);
             this.map.addControl(this.legend);
             if (this.previous_measurement) {
                 this.updateMarkerPosition(this.previous_measurement);
             }
         } else {
+            this.map.removeLayer(this.hotspot_layer);
             this.map.removeLayer(this.gas_measurement_layer);
             this.map.removeLayer(this.casing_layer);
             this.map.removeControl(this.legend);

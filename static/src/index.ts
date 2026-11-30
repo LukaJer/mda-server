@@ -6,7 +6,7 @@ import * as L from 'leaflet';
 import 'leaflet-rotatedmarker';
 import maplibreGL from '@maplibre/maplibre-gl-leaflet';
 import { buildVectorStyle, MBTilesInfo } from './mbtiles-style';
-import { GasMeasurementPlotter } from './gas-measurement-plotter';
+import { GasMeasurementPlotter, AlertConfig } from './gas-measurement-plotter';
 import { WindMeasurementPlotter } from './wind-measurement-plotter';
 import { FocusControl } from './focus-control';
 import { WindControl } from './wind-control';
@@ -25,6 +25,20 @@ declare var mapSettings: {
     active_mbtiles_info?: MBTilesInfo | null;
     has_local_png?: boolean;
     has_local_gray_png?: boolean;
+} | undefined;
+declare var alertSettings: {
+    enabled?: boolean;
+    trigger_mode?: 'count' | 'duration';
+    consecutive_count?: number;
+    duration_seconds?: number;
+    species_enabled?: { [key: string]: boolean };
+    thresholds?: { [key: string]: number | null };
+    map_actions?: {
+        show_banner?: boolean;
+        flash_border?: boolean;
+        jump_to_peak?: boolean;
+        play_sound?: boolean;
+    };
 } | undefined;
 
 
@@ -193,6 +207,95 @@ async function main() {
     let hasFittedInitialBounds = false;
     let isFocused = isLive;
 
+    const mapAlertBanner = document.getElementById('map-alert-banner');
+    const mapAlertFrame = document.getElementById('map-alert-frame');
+    let wasAlertActive = false;
+    let alertSnoozed = false;
+    let lastBeepMs = 0;
+
+    mapAlertBanner?.addEventListener('click', () => {
+        alertSnoozed = true;
+        if (mapAlertBanner) {
+            mapAlertBanner.style.display = 'none';
+        }
+    });
+
+    function playAlertBeep() {
+        const now = Date.now();
+        if (now - lastBeepMs < 10000) return;
+        lastBeepMs = now;
+        try {
+            const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+            if (!AudioCtx) return;
+            const ctx = new AudioCtx();
+            const playTone = (freq: number, startOffset: number, dur: number) => {
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.value = freq;
+                gain.gain.setValueAtTime(0.12, ctx.currentTime + startOffset);
+                gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + startOffset + dur);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(ctx.currentTime + startOffset);
+                osc.stop(ctx.currentTime + startOffset + dur);
+            };
+            for (let rep = 0; rep < 3; rep++) {
+                const base = rep * 0.55;
+                playTone(880, base, 0.14);
+                playTone(1174, base + 0.16, 0.2);
+            }
+            setTimeout(() => { ctx.close().catch(() => {}); }, 2000);
+        } catch (e) {}
+    }
+
+    function updatePeakAndAlertUI(plotter: GasMeasurementPlotter | null) {
+        if (!plotter || active_plotter !== plotter) return;
+        const unit = unitFor(plotter.gas_name);
+
+        const actions = (typeof alertSettings !== 'undefined' && alertSettings?.map_actions) ? alertSettings.map_actions : {};
+        const showBanner = actions.show_banner !== false;
+        const flashBorder = actions.flash_border !== false;
+        const autoJump = Boolean(actions.jump_to_peak);
+        const playSound = Boolean(actions.play_sound);
+        const alertNow = plotter.isAlertActive();
+        if (!alertNow) {
+            alertSnoozed = false;
+        }
+        const thresh = plotter.getAlertThreshold();
+        const exc = plotter.getExceedanceCount();
+
+        if (mapAlertBanner) {
+            if (alertNow && showBanner && !alertSnoozed && plotter.previous_measurement) {
+                const cur = plotter.previous_measurement.concentration;
+                const curStr = Number.isFinite(cur) ? (Math.abs(cur) >= 100 ? cur.toFixed(1) : cur.toFixed(2)) : '--';
+                mapAlertBanner.textContent = `\u26A0 HIGH ${plotter.gas_name}: ${curStr} ${unit} (limit ${thresh} ${unit}) \u00d7`;
+                mapAlertBanner.style.display = 'block';
+            } else if (!isLive && showBanner && !alertSnoozed && exc > 0 && thresh !== null) {
+                mapAlertBanner.textContent = `\u26A0 ${exc} ${plotter.gas_name} exceedance${exc === 1 ? '' : 's'} (\u2265 ${thresh} ${unit}) \u00d7`;
+                mapAlertBanner.style.display = 'block';
+            } else {
+                mapAlertBanner.style.display = 'none';
+            }
+        }
+        if (mapAlertFrame) {
+            mapAlertFrame.style.display = (isLive && alertNow && flashBorder) ? 'block' : 'none';
+        }
+        if (isLive && alertNow && !wasAlertActive) {
+            if (playSound) {
+                playAlertBeep();
+            }
+            if (autoJump && plotter.previous_measurement && Number.isFinite(plotter.previous_measurement.latitude) && Number.isFinite(plotter.previous_measurement.longitude)) {
+                if (plotter.focus) {
+                    isFocused = false;
+                    plotter.setFocus(false);
+                }
+                map.setView([plotter.previous_measurement.latitude, plotter.previous_measurement.longitude], Math.max(map.getZoom(), 16));
+            }
+        }
+        wasAlertActive = alertNow;
+    }
+
     async function getOrCreatePlotter(name: string): Promise<GasMeasurementPlotter | null> {
         if (name in gas_layers) {
             return gas_layers[name].plotter;
@@ -216,10 +319,22 @@ async function main() {
             return gas_layers[name].plotter;
         }
 
+        const rawThresh = (typeof alertSettings !== 'undefined' && alertSettings?.thresholds) ? alertSettings.thresholds[name] : null;
+        const spEnabled = (typeof alertSettings !== 'undefined' && alertSettings?.species_enabled)
+            ? alertSettings.species_enabled[name] !== false
+            : true;
+        const alertConfig: AlertConfig = {
+            enabled: Boolean(typeof alertSettings !== 'undefined' && alertSettings?.enabled) && spEnabled,
+            triggerMode: (typeof alertSettings !== 'undefined' && alertSettings?.trigger_mode === 'duration') ? 'duration' : 'count',
+            consecutiveCount: Math.max(1, Number((typeof alertSettings !== 'undefined' && alertSettings?.consecutive_count) || 3)),
+            durationSeconds: Math.max(1, Number((typeof alertSettings !== 'undefined' && alertSettings?.duration_seconds) || 10)),
+            threshold: (typeof rawThresh === 'number' && Number.isFinite(rawThresh) && rawThresh > 0) ? rawThresh : null,
+        };
         const plotter = new GasMeasurementPlotter(
             map, marker, name, min_value, max_value, cfg.unit,
-            gas_slider, gas_display, campaign.start, campaign.end, palette, canvasRenderer, casingRenderer
+            gas_slider, gas_display, campaign.start, campaign.end, palette, canvasRenderer, casingRenderer, alertConfig
         );
+        plotter.onBatchUpdate = () => updatePeakAndAlertUI(plotter);
         const entry = { plotter, finished: false };
         plotter.onBatch = (totalCount: number) => {
             if (active_plotter === plotter && !entry.finished) {
@@ -315,6 +430,7 @@ async function main() {
         if (active_plotter.previous_measurement && Number.isFinite(active_plotter.previous_measurement.concentration)) {
             gas_display.updateValue(active_plotter.previous_measurement.concentration);
         }
+        updatePeakAndAlertUI(active_plotter);
 
         const entry = gas_layers[selectedLayerKey];
         if (isLive || !entry.finished) {

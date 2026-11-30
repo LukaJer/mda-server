@@ -88,7 +88,51 @@ def default_settings() -> dict:
             "active_mbtiles": "planet_11.337_48.047_b531ac7e.mbtiles",
             "mbtiles_descriptions": {},
             "color_palette": "default",
-        }
+        },
+        "alerts": {
+            "enabled": True,
+            "trigger_mode": "count",
+            "consecutive_count": 3,
+            "duration_seconds": 10,
+            "species_enabled": {
+                "NO": True,
+                "NO2": True,
+                "NOx": True,
+                "O3": True,
+                "CO": True,
+                "PM10": True,
+                "PM4": True,
+                "PM2.5": True,
+                "PM1": True,
+                "CH4": True,
+                "CH4-LI": True,
+                "CO2": True,
+                "CO2-LI": True,
+                "H2O": True,
+            },
+            "thresholds": {
+                "NO": 200.0,
+                "NO2": 40.0,
+                "NOx": 250.0,
+                "O3": 100.0,
+                "CO": 2.0,
+                "PM10": 50.0,
+                "PM4": 40.0,
+                "PM2.5": 25.0,
+                "PM1": 20.0,
+                "CH4": 5.0,
+                "CH4-LI": 5.0,
+                "CO2": 600.0,
+                "CO2-LI": 600.0,
+                "H2O": 80.0,
+            },
+            "map_actions": {
+                "show_banner": True,
+                "flash_border": True,
+                "jump_to_peak": False,
+                "play_sound": False,
+            },
+        },
     }
 
 
@@ -212,6 +256,31 @@ def load_settings() -> dict:
             base["map"].update(data["map"])
             if isinstance(data["map"].get("cache_bbox"), dict):
                 base["map"]["cache_bbox"].update(data["map"]["cache_bbox"])
+        if isinstance(data, dict) and isinstance(data.get("alerts"), dict):
+            a = data["alerts"]
+            if isinstance(a.get("enabled"), bool):
+                base["alerts"]["enabled"] = a["enabled"]
+            if a.get("trigger_mode") in ("count", "duration"):
+                base["alerts"]["trigger_mode"] = a["trigger_mode"]
+            if isinstance(a.get("consecutive_count"), int) and not isinstance(a.get("consecutive_count"), bool):
+                base["alerts"]["consecutive_count"] = max(1, min(100, a["consecutive_count"]))
+            if isinstance(a.get("duration_seconds"), (int, float)) and not isinstance(a.get("duration_seconds"), bool) and math.isfinite(a["duration_seconds"]):
+                base["alerts"]["duration_seconds"] = max(1, min(3600, int(a["duration_seconds"])))
+            if isinstance(a.get("species_enabled"), dict):
+                for sp, en in a["species_enabled"].items():
+                    if sp in base["alerts"]["species_enabled"] and isinstance(en, bool):
+                        base["alerts"]["species_enabled"][sp] = en
+            if isinstance(a.get("thresholds"), dict):
+                for sp, val in a["thresholds"].items():
+                    if sp in base["alerts"]["thresholds"]:
+                        if val is None:
+                            base["alerts"]["thresholds"][sp] = None
+                        elif isinstance(val, (int, float)) and math.isfinite(val) and val > 0:
+                            base["alerts"]["thresholds"][sp] = float(val)
+            if isinstance(a.get("map_actions"), dict):
+                for act in ("show_banner", "flash_border", "jump_to_peak", "play_sound"):
+                    if isinstance(a["map_actions"].get(act), bool):
+                        base["alerts"]["map_actions"][act] = a["map_actions"][act]
     except (OSError, json.JSONDecodeError):
         pass
     return base
@@ -474,15 +543,26 @@ def create_app() -> Flask:
             .where(GasMeasurement.datetime <= end_dt)
         ).one()
         data_span = (max_dt - min_dt).total_seconds() if (min_dt and max_dt) else 0.0
+        recorded_species = db.session.execute(
+            db.select(GasMeasurement.type)
+            .where(GasMeasurement.datetime >= show_campaign.start)
+            .where(GasMeasurement.datetime <= end_dt)
+            .distinct()
+        ).scalars().all()
         if show_campaign.end is None:
-            available_species = None
+            dev_cfg = load_devices_config()
+            configured = []
+            for dev in dev_cfg.values():
+                if isinstance(dev, dict) and dev.get("enabled") and isinstance(dev.get("species"), list):
+                    for sp in dev["species"]:
+                        if sp not in configured:
+                            configured.append(sp)
+            for sp in recorded_species:
+                if sp not in configured:
+                    configured.append(sp)
+            available_species = configured or None
         else:
-            available_species = db.session.execute(
-                db.select(GasMeasurement.type)
-                .where(GasMeasurement.datetime >= show_campaign.start)
-                .where(GasMeasurement.datetime <= end_dt)
-                .distinct()
-            ).scalars().all()
+            available_species = recorded_species
         m_settings = dict(load_settings()["map"])
         mbtiles_list = _list_mbtiles(m_settings)
         active_name = m_settings.get("active_mbtiles") or ""
@@ -500,6 +580,7 @@ def create_app() -> Flask:
             short_data=(data_span < 120.0),
             available_species=available_species,
             map_settings=m_settings,
+            alert_settings=load_settings()["alerts"],
         )
 
     @app.route('/campaign',  methods=['POST', 'GET'])
@@ -931,6 +1012,62 @@ def create_app() -> Flask:
                 if not _is_valid_tile_source_url(t_url):
                     return {"error": "Tile source URL must start with http:// or https:// and include {z}, {x}, {y}"}, 400
                 current["map"]["tile_source_url"] = t_url
+
+        if isinstance(payload.get("alerts"), dict):
+            a = payload["alerts"]
+            if "enabled" in a:
+                if not isinstance(a["enabled"], bool):
+                    return {"error": "alerts.enabled must be a boolean"}, 400
+                current["alerts"]["enabled"] = a["enabled"]
+            if "trigger_mode" in a:
+                if a["trigger_mode"] not in ("count", "duration"):
+                    return {"error": "alerts.trigger_mode must be 'count' or 'duration'"}, 400
+                current["alerts"]["trigger_mode"] = a["trigger_mode"]
+            if "consecutive_count" in a:
+                try:
+                    cnt = int(a["consecutive_count"])
+                except (TypeError, ValueError):
+                    return {"error": "alerts.consecutive_count must be an integer"}, 400
+                if not (1 <= cnt <= 100):
+                    return {"error": "alerts.consecutive_count must be between 1 and 100"}, 400
+                current["alerts"]["consecutive_count"] = cnt
+            if "duration_seconds" in a:
+                try:
+                    dur = int(a["duration_seconds"])
+                except (TypeError, ValueError):
+                    return {"error": "alerts.duration_seconds must be an integer"}, 400
+                if not (1 <= dur <= 3600):
+                    return {"error": "alerts.duration_seconds must be between 1 and 3600"}, 400
+                current["alerts"]["duration_seconds"] = dur
+            if isinstance(a.get("species_enabled"), dict):
+                known_en = current["alerts"]["species_enabled"]
+                for sp, en in a["species_enabled"].items():
+                    if sp in known_en:
+                        if not isinstance(en, bool):
+                            return {"error": f"alerts.species_enabled.{sp} must be a boolean"}, 400
+                        known_en[sp] = en
+            if isinstance(a.get("thresholds"), dict):
+                known = current["alerts"]["thresholds"]
+                for sp, val in a["thresholds"].items():
+                    if sp not in known:
+                        continue
+                    if val is None or val == "":
+                        known[sp] = None
+                    else:
+                        try:
+                            num = float(val)
+                        except (TypeError, ValueError):
+                            return {"error": f"Invalid threshold for {sp}"}, 400
+                        if not math.isfinite(num) or num <= 0:
+                            return {"error": f"Threshold for {sp} must be > 0"}, 400
+                        known[sp] = num
+            if isinstance(a.get("map_actions"), dict):
+                known_act = current["alerts"]["map_actions"]
+                for act in ("show_banner", "flash_border", "jump_to_peak", "play_sound"):
+                    if act in a["map_actions"]:
+                        if not isinstance(a["map_actions"][act], bool):
+                            return {"error": f"alerts.map_actions.{act} must be a boolean"}, 400
+                        known_act[act] = a["map_actions"][act]
 
         save_settings(current)
         return jsonify({"status": "saved", "settings": current})
@@ -1484,6 +1621,7 @@ def create_app() -> Flask:
             width=width,
             available_species=available_species,
             map_settings=load_settings()["map"],
+            alert_settings=load_settings()["alerts"],
         )
 
     @app.route('/windrose')

@@ -178,6 +178,153 @@
             color: #b91c1c;
             border-color: #fecaca;
         }
+        @keyframes alertPulse {
+            0%, 100% {
+                box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.35);
+                border-color: #ef4444;
+                background: #ffffff;
+            }
+            50% {
+                box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.22);
+                border-color: #b91c1c;
+                background: #fef2f2;
+            }
+        }
+        .instrument-card.alert-active {
+            animation: alertPulse 1.1s ease-in-out infinite;
+            border-color: #ef4444;
+        }
+        .channel-item.alert-exceeded {
+            background: #fee2e2;
+            border: 1px solid #f87171;
+            border-radius: 6px;
+            padding: 4px 6px;
+        }
+        .channel-item.alert-exceeded .sensor-val {
+            color: #b91c1c;
+        }
+        #live-alert-banner {
+            display: none;
+            margin-bottom: 14px;
+            padding: 10px 14px;
+            border-radius: 10px;
+            border: 1px solid #ef4444;
+            background: #fef2f2;
+            color: #991b1b;
+            font-weight: 700;
+            font-size: 0.9rem;
+            animation: alertPulse 1.1s ease-in-out infinite;
+        }
+        .alert-thresh-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+            gap: 10px;
+        }
+        .alert-thresh-card {
+            background: #ffffff;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 10px 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            transition: opacity 0.15s ease, border-color 0.15s ease;
+        }
+        .alert-thresh-card.disabled {
+            opacity: 0.55;
+            background: #f8fafc;
+        }
+        .alert-thresh-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+        }
+        .alert-species-name {
+            font-weight: 700;
+            font-size: 0.9rem;
+            color: var(--text);
+        }
+        .alert-unit-pill {
+            font-size: 0.7rem;
+            font-weight: 600;
+            color: var(--muted);
+            background: #f1f5f9;
+            padding: 2px 7px;
+            border-radius: 999px;
+            border: 1px solid var(--border);
+        }
+        .alert-input-wrap {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .alert-input-wrap input {
+            padding: 6px 9px;
+            font-size: 0.88rem;
+            font-variant-numeric: tabular-nums;
+        }
+        .toggle-switch {
+            position: relative;
+            display: inline-block;
+            width: 36px;
+            height: 20px;
+            flex-shrink: 0;
+            margin: 0;
+        }
+        .toggle-switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+            position: absolute;
+        }
+        .toggle-slider {
+            position: absolute;
+            cursor: pointer;
+            inset: 0;
+            background: #cbd5e1;
+            border-radius: 999px;
+            transition: background 0.18s ease;
+        }
+        .toggle-slider::before {
+            content: "";
+            position: absolute;
+            height: 14px;
+            width: 14px;
+            left: 3px;
+            bottom: 3px;
+            background: #ffffff;
+            border-radius: 50%;
+            transition: transform 0.18s ease;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+        }
+        .toggle-switch input:checked + .toggle-slider {
+            background: #0284c7;
+        }
+        .toggle-switch input:checked + .toggle-slider::before {
+            transform: translateX(16px);
+        }
+        .alert-action-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .alert-action-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 7px 10px;
+            background: #ffffff;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            font-size: 0.85rem;
+        }
+        .alert-action-row small {
+            display: block;
+            color: var(--muted);
+            font-size: 0.74rem;
+        }
 
         /* Active campaign banner */
         .active-banner {
@@ -649,6 +796,7 @@
         </header>
 
         <div id="tab-dashboard" class="tab-panel active">
+        <div id="live-alert-banner" role="alert"></div>
 
         <!-- Active Campaign Banner (if any campaign has no end time) -->
         {% set active_campaigns = campaigns | selectattr('end', 'none') | list %}
@@ -892,8 +1040,96 @@
             </section>
 
             <section class="card">
-                <h2>Additional Settings</h2>
-                <p class="subtitle" style="margin:0;">Device configuration (<code>devices.json</code>) and concentration alert thresholds will be added here.</p>
+                <h2>
+                    <span>Concentration Alert Thresholds</span>
+                    <span class="subtitle" id="alerts-save-status"></span>
+                </h2>
+                <form id="alert-settings-form" class="settings-stack">
+                    <div class="settings-two-col">
+                        <div class="settings-group">
+                            <div class="settings-group-title">Trigger Condition</div>
+                            <div class="alert-action-row" style="margin-bottom:10px;">
+                                <div>
+                                    <strong>Enable Alerts</strong>
+                                    <small>Monitor thresholds on Dashboard &amp; Live Map</small>
+                                </div>
+                                <label class="toggle-switch">
+                                    <input type="checkbox" id="set-alerts-enabled">
+                                    <span class="toggle-slider"></span>
+                                </label>
+                            </div>
+                            <label for="set-alerts-trigger-mode">Condition Type</label>
+                            <select id="set-alerts-trigger-mode" class="settings-select" style="margin-bottom:10px;">
+                                <option value="count">Consecutive readings</option>
+                                <option value="duration">Time duration (seconds)</option>
+                            </select>
+                            <div id="wrap-alerts-count">
+                                <label for="set-alerts-consecutive">Consecutive readings above limit</label>
+                                <input type="number" id="set-alerts-consecutive" min="1" max="100" step="1" value="3">
+                            </div>
+                            <div id="wrap-alerts-duration" style="display:none;">
+                                <label for="set-alerts-duration">Continuous seconds above limit</label>
+                                <input type="number" id="set-alerts-duration" min="1" max="3600" step="1" value="10">
+                            </div>
+                        </div>
+                        <div class="settings-group">
+                            <div class="settings-group-title">Live Map Alert Actions</div>
+                            <div class="alert-action-list">
+                                <div class="alert-action-row">
+                                    <div>
+                                        <strong>Show alert banner</strong>
+                                        <small>Pulsing top banner with species &amp; value</small>
+                                    </div>
+                                    <label class="toggle-switch">
+                                        <input type="checkbox" id="set-action-banner" checked>
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                                <div class="alert-action-row">
+                                    <div>
+                                        <strong>Flash map border</strong>
+                                        <small>Pulsing red frame around the map viewport</small>
+                                    </div>
+                                    <label class="toggle-switch">
+                                        <input type="checkbox" id="set-action-border" checked>
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                                <div class="alert-action-row">
+                                    <div>
+                                        <strong>Auto-jump to alert</strong>
+                                        <small>Pan map to the triggering location once</small>
+                                    </div>
+                                    <label class="toggle-switch">
+                                        <input type="checkbox" id="set-action-jump">
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                                <div class="alert-action-row">
+                                    <div>
+                                        <strong>Play alert sound</strong>
+                                        <small>Audio beep when an alert triggers</small>
+                                    </div>
+                                    <label class="toggle-switch">
+                                        <input type="checkbox" id="set-action-sound">
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="settings-group">
+                        <div class="settings-group-title">Per-Species Limits</div>
+                        <div id="alert-thresholds-grid" class="alert-thresh-grid"></div>
+                    </div>
+
+                    <div class="settings-actions">
+                        <div class="actions-cell">
+                            <button type="submit" class="btn btn-primary">Save Alert Settings</button>
+                        </div>
+                    </div>
+                </form>
             </section>
         </div>
     </div>
@@ -993,7 +1229,7 @@
                 const channelsHtml = inst.species.map(sp => {
                     const safeSp = escapeHtml(sp);
                     return `
-                    <div class="channel-item">
+                    <div class="channel-item" id="chan-${safeSp}">
                         <div class="channel-label">${safeSp}</div>
                         <div class="sensor-val"><span id="val-${safeSp}">--</span><span class="sensor-unit" id="unit-${safeSp}"></span></div>
                     </div>
@@ -1002,7 +1238,7 @@
 
                 const safeSensor = escapeHtml(inst.sensor);
                 cards.push(`
-                    <div class="instrument-card">
+                    <div class="instrument-card" id="card-${safeSensor}">
                         <div class="instrument-header">
                             <div>
                                 <div class="instrument-title">${escapeHtml(inst.name)}</div>
@@ -1094,11 +1330,23 @@
             };
         }
 
+        const alertStreaks = {};
+        const alertStartTimes = {};
+        const lastAlertDt = {};
+        let ACTIVE_ALERTS = {{ (settings.alerts if settings is defined and settings.alerts is defined else {'enabled': False, 'trigger_mode': 'count', 'consecutive_count': 3, 'duration_seconds': 10, 'species_enabled': {}, 'thresholds': {}}) | tojson }};
+
         function updateTelemetry(data) {
             const gas = data.gas || {};
             const logs = data.logs || {};
             let fastestActiveMs = null;
             const notReady = [];
+            const activeAlerts = [];
+            const alertsEnabled = Boolean(ACTIVE_ALERTS && ACTIVE_ALERTS.enabled);
+            const triggerMode = (ACTIVE_ALERTS && ACTIVE_ALERTS.trigger_mode === 'duration') ? 'duration' : 'count';
+            const neededCount = Math.max(1, Number(ACTIVE_ALERTS?.consecutive_count || 3));
+            const neededDurationMs = Math.max(1, Number(ACTIVE_ALERTS?.duration_seconds || 10)) * 1000;
+            const speciesEnabled = (ACTIVE_ALERTS && ACTIVE_ALERTS.species_enabled) ? ACTIVE_ALERTS.species_enabled : {};
+            const thresholds = (ACTIVE_ALERTS && ACTIVE_ALERTS.thresholds) ? ACTIVE_ALERTS.thresholds : {};
 
             for (const inst of INSTRUMENTS) {
                 const ages = [];
@@ -1113,18 +1361,66 @@
                 if (lineClass !== 'ok') {
                     notReady.push({ sensor: inst.sensor, status: text });
                 }
+                let cardAlert = false;
                 for (const sp of inst.species) {
                     const entry = showData ? gas[sp] : null;
+                    const chanEl = document.getElementById(`chan-${sp}`);
+                    const limit = thresholds[sp];
+                    const spOn = speciesEnabled[sp] !== false;
                     if (entry) {
                         setText(`val-${sp}`, formatVal(entry.concentration));
                         setText(`unit-${sp}`, entry.unit || '');
+                        if (alertsEnabled && spOn && typeof limit === 'number' && limit > 0 && Number.isFinite(entry.concentration)) {
+                            const dtKey = entry.datetime || '';
+                            const parsedMs = dtKey ? Date.parse(dtKey) : NaN;
+                            const readingMs = Number.isFinite(parsedMs) ? parsedMs : Date.now();
+                            if (lastAlertDt[sp] !== dtKey) {
+                                lastAlertDt[sp] = dtKey;
+                                if (entry.concentration >= limit) {
+                                    alertStreaks[sp] = (alertStreaks[sp] || 0) + 1;
+                                    if (!alertStartTimes[sp]) {
+                                        alertStartTimes[sp] = readingMs;
+                                    }
+                                } else {
+                                    alertStreaks[sp] = 0;
+                                    alertStartTimes[sp] = null;
+                                }
+                            }
+                            const isAlert = triggerMode === 'duration'
+                                ? (alertStartTimes[sp] !== null && alertStartTimes[sp] !== undefined && (readingMs - alertStartTimes[sp]) >= neededDurationMs)
+                                : ((alertStreaks[sp] || 0) >= neededCount);
+                            if (chanEl) chanEl.classList.toggle('alert-exceeded', isAlert);
+                            if (isAlert) {
+                                cardAlert = true;
+                                activeAlerts.push(`${sp}: ${formatVal(entry.concentration)} ${entry.unit || ''} (limit ${limit})`);
+                            }
+                        } else {
+                            alertStreaks[sp] = 0;
+                            alertStartTimes[sp] = null;
+                            if (chanEl) chanEl.classList.remove('alert-exceeded');
+                        }
                     } else {
                         setText(`val-${sp}`, '--');
                         setText(`unit-${sp}`, '');
+                        alertStreaks[sp] = 0;
+                        alertStartTimes[sp] = null;
+                        if (chanEl) chanEl.classList.remove('alert-exceeded');
                     }
                 }
+                const cardEl = document.getElementById(`card-${inst.sensor}`);
+                if (cardEl) cardEl.classList.toggle('alert-active', cardAlert);
                 if (ms !== null && (fastestActiveMs === null || ms < fastestActiveMs)) {
                     fastestActiveMs = ms;
+                }
+            }
+
+            const liveAlertBanner = document.getElementById('live-alert-banner');
+            if (liveAlertBanner) {
+                if (activeAlerts.length > 0) {
+                    liveAlertBanner.textContent = `\u26A0 HIGH CONCENTRATION ALERT: ${activeAlerts.join(' \u00b7 ')}`;
+                    liveAlertBanner.style.display = 'block';
+                } else {
+                    liveAlertBanner.style.display = 'none';
                 }
             }
 
@@ -1430,12 +1726,87 @@
             if (sel && bar) bar.style.background = PALETTE_GRADIENTS[sel.value] || PALETTE_GRADIENTS.default;
         }
 
+        const SPECIES_UNITS = {
+            NO: 'ppb', NO2: 'ppb', NOx: 'ppb', O3: 'ppb', CO: 'ppm',
+            PM10: 'ug/m3', PM4: 'ug/m3', 'PM2.5': 'ug/m3', PM1: 'ug/m3',
+            CH4: 'ppm', 'CH4-LI': 'ppm', CO2: 'ppm', 'CO2-LI': 'ppm', H2O: 'ppm',
+        };
+
+        function syncTriggerModeUI() {
+            const mode = document.getElementById('set-alerts-trigger-mode')?.value || 'count';
+            const countWrap = document.getElementById('wrap-alerts-count');
+            const durWrap = document.getElementById('wrap-alerts-duration');
+            if (countWrap) countWrap.style.display = mode === 'count' ? 'block' : 'none';
+            if (durWrap) durWrap.style.display = mode === 'duration' ? 'block' : 'none';
+        }
+        document.getElementById('set-alerts-trigger-mode')?.addEventListener('change', syncTriggerModeUI);
+
         function populateSettingsForm(cfg) {
             const m = (cfg && cfg.map) ? cfg.map : {};
             document.getElementById('set-default-layer').value = m.default_layer || 'OSM';
             const palEl = document.getElementById('set-color-palette');
             if (palEl) palEl.value = m.color_palette || 'default';
             updatePalettePreview();
+
+            const a = (cfg && cfg.alerts) ? cfg.alerts : {};
+            ACTIVE_ALERTS = a;
+            const enEl = document.getElementById('set-alerts-enabled');
+            if (enEl) enEl.checked = a.enabled !== false;
+            const modeEl = document.getElementById('set-alerts-trigger-mode');
+            if (modeEl) modeEl.value = a.trigger_mode === 'duration' ? 'duration' : 'count';
+            const cntEl = document.getElementById('set-alerts-consecutive');
+            if (cntEl) cntEl.value = String(a.consecutive_count || 3);
+            const durEl = document.getElementById('set-alerts-duration');
+            if (durEl) durEl.value = String(a.duration_seconds || 10);
+            syncTriggerModeUI();
+
+            const actions = a.map_actions || {};
+            const bannerEl = document.getElementById('set-action-banner');
+            if (bannerEl) bannerEl.checked = actions.show_banner !== false;
+            const borderEl = document.getElementById('set-action-border');
+            if (borderEl) borderEl.checked = actions.flash_border !== false;
+            const jumpEl = document.getElementById('set-action-jump');
+            if (jumpEl) jumpEl.checked = Boolean(actions.jump_to_peak);
+            const soundEl = document.getElementById('set-action-sound');
+            if (soundEl) soundEl.checked = Boolean(actions.play_sound);
+
+            const grid = document.getElementById('alert-thresholds-grid');
+            if (grid) {
+                const thresholds = a.thresholds || {};
+                const spEnabled = a.species_enabled || {};
+                grid.innerHTML = Object.keys(SPECIES_UNITS).map(sp => {
+                    const safeSp = escapeHtml(sp);
+                    const unit = escapeHtml(SPECIES_UNITS[sp]);
+                    const val = (thresholds[sp] !== null && thresholds[sp] !== undefined) ? thresholds[sp] : '';
+                    const isOn = spEnabled[sp] !== false && val !== '';
+                    return `
+                        <div class="alert-thresh-card ${isOn ? '' : 'disabled'}" id="thresh-card-${safeSp}">
+                            <div class="alert-thresh-head">
+                                <div style="display:flex;align-items:center;gap:6px;">
+                                    <span class="alert-species-name">${safeSp}</span>
+                                    <span class="alert-unit-pill">${unit}</span>
+                                </div>
+                                <label class="toggle-switch" title="Enable/disable ${safeSp} alert">
+                                    <input type="checkbox" class="set-alert-sp-enabled" data-species="${safeSp}" ${isOn ? 'checked' : ''}>
+                                    <span class="toggle-slider"></span>
+                                </label>
+                            </div>
+                            <div class="alert-input-wrap">
+                                <input type="number" step="any" min="0.0001" class="set-alert-threshold" data-species="${safeSp}" id="thresh-${safeSp}" value="${val}" placeholder="Limit" ${isOn ? '' : 'disabled'}>
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+                grid.querySelectorAll('.set-alert-sp-enabled').forEach(cb => {
+                    cb.addEventListener('change', () => {
+                        const sp = cb.dataset.species;
+                        const card = document.getElementById(`thresh-card-${sp}`);
+                        const inp = document.getElementById(`thresh-${sp}`);
+                        if (card) card.classList.toggle('disabled', !cb.checked);
+                        if (inp) inp.disabled = !cb.checked;
+                    });
+                });
+            }
         }
 
         function renderMbtilesList(data) {
@@ -1511,6 +1882,56 @@
                     body: JSON.stringify(payload),
                 });
                 if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                statusEl.textContent = 'Saved!';
+                setTimeout(() => { statusEl.textContent = ''; }, 3000);
+            } catch (err) {
+                statusEl.textContent = 'Failed to save';
+            }
+        });
+
+        document.getElementById('alert-settings-form')?.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const statusEl = document.getElementById('alerts-save-status');
+            statusEl.textContent = 'Saving...';
+            const thresholds = {};
+            const species_enabled = {};
+            document.querySelectorAll('.set-alert-sp-enabled').forEach(cb => {
+                const sp = cb.dataset.species;
+                if (sp) species_enabled[sp] = Boolean(cb.checked);
+            });
+            document.querySelectorAll('.set-alert-threshold').forEach(inp => {
+                const sp = inp.dataset.species;
+                if (!sp) return;
+                const raw = inp.value.trim();
+                thresholds[sp] = raw === '' ? null : Number(raw);
+            });
+            const payload = {
+                alerts: {
+                    enabled: Boolean(document.getElementById('set-alerts-enabled')?.checked),
+                    trigger_mode: document.getElementById('set-alerts-trigger-mode')?.value === 'duration' ? 'duration' : 'count',
+                    consecutive_count: Math.max(1, parseInt(document.getElementById('set-alerts-consecutive')?.value || '3', 10)),
+                    duration_seconds: Math.max(1, parseInt(document.getElementById('set-alerts-duration')?.value || '10', 10)),
+                    species_enabled,
+                    thresholds,
+                    map_actions: {
+                        show_banner: Boolean(document.getElementById('set-action-banner')?.checked),
+                        flash_border: Boolean(document.getElementById('set-action-border')?.checked),
+                        jump_to_peak: Boolean(document.getElementById('set-action-jump')?.checked),
+                        play_sound: Boolean(document.getElementById('set-action-sound')?.checked),
+                    },
+                },
+            };
+            try {
+                const resp = await fetch('/api/settings', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                const data = await resp.json();
+                if (data.settings && data.settings.alerts) {
+                    ACTIVE_ALERTS = data.settings.alerts;
+                }
                 statusEl.textContent = 'Saved!';
                 setTimeout(() => { statusEl.textContent = ''; }, 3000);
             } catch (err) {
