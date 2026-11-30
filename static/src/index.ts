@@ -207,50 +207,121 @@ async function main() {
     let hasFittedInitialBounds = false;
     let isFocused = isLive;
 
+    const focus_control = new FocusControl(
+        { position: 'topleft' },
+        (focus: boolean) => {
+            isFocused = focus;
+            active_plotter?.setFocus(focus);
+        },
+        isLive
+    );
+
     const mapAlertBanner = document.getElementById('map-alert-banner');
     const mapAlertFrame = document.getElementById('map-alert-frame');
-    let wasAlertActive = false;
-    let alertSnoozed = false;
+    const plotterAlertState = new Map<GasMeasurementPlotter, { wasAlertActive: boolean; snoozed: boolean }>();
     let lastBeepMs = 0;
 
+    function getPlotterAlertState(plotter: GasMeasurementPlotter): { wasAlertActive: boolean; snoozed: boolean } {
+        let state = plotterAlertState.get(plotter);
+        if (!state) {
+            state = { wasAlertActive: false, snoozed: false };
+            plotterAlertState.set(plotter, state);
+        }
+        return state;
+    }
+
     mapAlertBanner?.addEventListener('click', () => {
-        alertSnoozed = true;
+        if (active_plotter) {
+            getPlotterAlertState(active_plotter).snoozed = true;
+        }
         if (mapAlertBanner) {
             mapAlertBanner.style.display = 'none';
         }
     });
+
+    let sharedAudioCtx: AudioContext | null = null;
+    let audioUnlocked = false;
+
+    function getAudioContext(): AudioContext | null {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return null;
+        if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+            sharedAudioCtx = new AudioCtx();
+        }
+        return sharedAudioCtx;
+    }
+
+    function unlockAudio() {
+        if (audioUnlocked) return;
+        try {
+            const ctx = getAudioContext();
+            if (!ctx) return;
+            const finalize = () => {
+                if (ctx.state === 'running') {
+                    audioUnlocked = true;
+                    window.removeEventListener('pointerdown', unlockAudio);
+                    window.removeEventListener('keydown', unlockAudio);
+                }
+            };
+            const buf = ctx.createBuffer(1, 1, 22050);
+            const src = ctx.createBufferSource();
+            src.buffer = buf;
+            src.connect(ctx.destination);
+            src.start(0);
+            if (ctx.state === 'suspended') {
+                ctx.resume().then(finalize).catch(() => {});
+            } else {
+                finalize();
+            }
+        } catch (e) {}
+    }
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('keydown', unlockAudio, { passive: true });
+
+    function scheduleBeepTones(ctx: AudioContext) {
+        const playTone = (freq: number, startOffset: number, dur: number) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = freq;
+            gain.gain.setValueAtTime(0.12, ctx.currentTime + startOffset);
+            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + startOffset + dur);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(ctx.currentTime + startOffset);
+            osc.stop(ctx.currentTime + startOffset + dur);
+        };
+        for (let rep = 0; rep < 3; rep++) {
+            const base = rep * 0.55;
+            playTone(880, base, 0.14);
+            playTone(1174, base + 0.16, 0.2);
+        }
+    }
 
     function playAlertBeep() {
         const now = Date.now();
         if (now - lastBeepMs < 10000) return;
         lastBeepMs = now;
         try {
-            const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-            if (!AudioCtx) return;
-            const ctx = new AudioCtx();
-            const playTone = (freq: number, startOffset: number, dur: number) => {
-                const osc = ctx.createOscillator();
-                const gain = ctx.createGain();
-                osc.type = 'sine';
-                osc.frequency.value = freq;
-                gain.gain.setValueAtTime(0.12, ctx.currentTime + startOffset);
-                gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + startOffset + dur);
-                osc.connect(gain);
-                gain.connect(ctx.destination);
-                osc.start(ctx.currentTime + startOffset);
-                osc.stop(ctx.currentTime + startOffset + dur);
-            };
-            for (let rep = 0; rep < 3; rep++) {
-                const base = rep * 0.55;
-                playTone(880, base, 0.14);
-                playTone(1174, base + 0.16, 0.2);
+            const ctx = getAudioContext();
+            if (!ctx) return;
+            if (ctx.state === 'suspended') {
+                ctx.resume().then(() => {
+                    if (ctx.state === 'running' && Date.now() - now < 500) {
+                        scheduleBeepTones(ctx);
+                    }
+                }).catch(() => {});
+                return;
             }
-            setTimeout(() => { ctx.close().catch(() => {}); }, 2000);
+            if (ctx.state === 'running') {
+                scheduleBeepTones(ctx);
+            }
         } catch (e) {}
     }
 
     function updatePeakAndAlertUI(plotter: GasMeasurementPlotter | null) {
         if (!plotter || active_plotter !== plotter) return;
+        const state = getPlotterAlertState(plotter);
         const unit = unitFor(plotter.gas_name);
 
         const actions = (typeof alertSettings !== 'undefined' && alertSettings?.map_actions) ? alertSettings.map_actions : {};
@@ -259,41 +330,57 @@ async function main() {
         const autoJump = Boolean(actions.jump_to_peak);
         const playSound = Boolean(actions.play_sound);
         const alertNow = plotter.isAlertActive();
-        if (!alertNow) {
-            alertSnoozed = false;
-        }
         const thresh = plotter.getAlertThreshold();
         const exc = plotter.getExceedanceCount();
 
-        if (mapAlertBanner) {
-            if (alertNow && showBanner && !alertSnoozed && plotter.previous_measurement) {
-                const cur = plotter.previous_measurement.concentration;
-                const curStr = Number.isFinite(cur) ? (Math.abs(cur) >= 100 ? cur.toFixed(1) : cur.toFixed(2)) : '--';
-                mapAlertBanner.textContent = `\u26A0 HIGH ${plotter.gas_name}: ${curStr} ${unit} (limit ${thresh} ${unit}) \u00d7`;
-                mapAlertBanner.style.display = 'block';
-            } else if (!isLive && showBanner && !alertSnoozed && exc > 0 && thresh !== null) {
-                mapAlertBanner.textContent = `\u26A0 ${exc} ${plotter.gas_name} exceedance${exc === 1 ? '' : 's'} (\u2265 ${thresh} ${unit}) \u00d7`;
-                mapAlertBanner.style.display = 'block';
-            } else {
-                mapAlertBanner.style.display = 'none';
+        if (isLive) {
+            if (!alertNow) {
+                state.snoozed = false;
+                state.wasAlertActive = false;
             }
-        }
-        if (mapAlertFrame) {
-            mapAlertFrame.style.display = (isLive && alertNow && flashBorder) ? 'block' : 'none';
-        }
-        if (isLive && alertNow && !wasAlertActive) {
-            if (playSound) {
-                playAlertBeep();
-            }
-            if (autoJump && plotter.previous_measurement && Number.isFinite(plotter.previous_measurement.latitude) && Number.isFinite(plotter.previous_measurement.longitude)) {
-                if (plotter.focus) {
-                    isFocused = false;
-                    plotter.setFocus(false);
+            if (mapAlertBanner) {
+                if (alertNow && showBanner && !state.snoozed && plotter.previous_measurement) {
+                    const cur = plotter.previous_measurement.concentration;
+                    const curStr = Number.isFinite(cur) ? (Math.abs(cur) >= 100 ? cur.toFixed(1) : cur.toFixed(2)) : '--';
+                    mapAlertBanner.textContent = `\u26A0 HIGH ${plotter.gas_name}: ${curStr} ${unit} (limit ${thresh} ${unit}) \u00d7`;
+                    mapAlertBanner.style.display = 'block';
+                } else {
+                    mapAlertBanner.style.display = 'none';
                 }
-                map.setView([plotter.previous_measurement.latitude, plotter.previous_measurement.longitude], Math.max(map.getZoom(), 16));
             }
+            if (mapAlertFrame) {
+                mapAlertFrame.style.display = (alertNow && flashBorder) ? 'block' : 'none';
+            }
+            if (alertNow && !plotter.isCatchingUp) {
+                if (!state.wasAlertActive) {
+                    if (playSound) {
+                        playAlertBeep();
+                    }
+                    if (autoJump && plotter.previous_measurement && Number.isFinite(plotter.previous_measurement.latitude) && Number.isFinite(plotter.previous_measurement.longitude)) {
+                        if (isFocused || plotter.focus) {
+                            isFocused = false;
+                            plotter.setFocus(false);
+                            focus_control.setActive(false);
+                        }
+                        map.setView([plotter.previous_measurement.latitude, plotter.previous_measurement.longitude], Math.max(map.getZoom(), 16));
+                    }
+                }
+                state.wasAlertActive = true;
+            }
+        } else {
+            if (mapAlertBanner) {
+                if (showBanner && !state.snoozed && exc > 0 && thresh !== null) {
+                    mapAlertBanner.textContent = `\u26A0 ${exc} ${plotter.gas_name} exceedance${exc === 1 ? '' : 's'} (\u2265 ${thresh} ${unit}) \u00d7`;
+                    mapAlertBanner.style.display = 'block';
+                } else {
+                    mapAlertBanner.style.display = 'none';
+                }
+            }
+            if (mapAlertFrame) {
+                mapAlertFrame.style.display = 'none';
+            }
+            state.wasAlertActive = alertNow;
         }
-        wasAlertActive = alertNow;
     }
 
     async function getOrCreatePlotter(name: string): Promise<GasMeasurementPlotter | null> {
@@ -336,14 +423,17 @@ async function main() {
         );
         plotter.onBatchUpdate = () => updatePeakAndAlertUI(plotter);
         const entry = { plotter, finished: false };
-        plotter.onBatch = (totalCount: number) => {
+        plotter.onBatch = (totalCount: number, isCatchingUp: boolean) => {
             if (active_plotter === plotter && !entry.finished) {
-                setTrackLoading(true, `Loading ${name} (${totalCount.toLocaleString()} pts)...`);
+                setTrackLoading(true, isCatchingUp
+                    ? `Catching up ${name} (${totalCount.toLocaleString()} pts)...`
+                    : `Loading ${name} (${totalCount.toLocaleString()} pts)...`);
             }
         };
         plotter.onPollSettled = () => {
             if (active_plotter === plotter && isLive) {
                 setTrackLoading(false);
+                updatePeakAndAlertUI(plotter);
             }
         };
         plotter.onFinished = () => {
@@ -352,9 +442,9 @@ async function main() {
                 setTrackLoading(false);
             }
             if (!isLive && !hasFittedInitialBounds && active_plotter === plotter) {
-                hasFittedInitialBounds = true;
                 const bounds = plotter.getBounds();
                 if (bounds && bounds.isValid()) {
+                    hasFittedInitialBounds = true;
                     map.fitBounds(bounds, { padding: [24, 24] });
                 }
             }
@@ -368,34 +458,28 @@ async function main() {
 
     const start_key = activeSpeciesKeys.includes(initial_gas) ? initial_gas : activeSpeciesKeys[0];
 
-    const focus_control = new FocusControl(
-        { position: 'topleft' },
-        (focus: boolean) => {
-            isFocused = focus;
-            active_plotter?.setFocus(focus);
-        },
-        isLive
-    );
     const wind_control = new WindControl({ position: 'topleft' }, (show: boolean) => wind_plotter.show(show))
 
-    setTrackLoading(true, `Loading ${start_key}...`);
-    active_plotter = await getOrCreatePlotter(start_key);
-    if (active_plotter) {
-        active_plotter.show(true);
-        if (isFocused) {
-            active_plotter.setFocus(true);
-        }
-        active_plotter.startPlotting(1000);
-        gas_slider.updateGasType(start_key, active_plotter.measurements);
-        if (start_key !== initial_gas) {
-            gas_display.changeGasType(start_key, unitFor(start_key));
-            if (selector && Array.from(selector.options).some(opt => opt.value === start_key)) {
-                selector.value = start_key;
-                selector.dispatchEvent(new Event('change', { bubbles: false }));
-            }
+    const live_location_plotter = new LiveLocationMarker(map, live_marker, campaign.start, campaign.end);
+    live_location_plotter.startPlotting(1000);
+
+    if (is_screenshot_mode()) {
+        addWindroseToMap(map, campaign).catch((error) => {
+            console.error('Failed to add windrose to map:', error);
+        });
+        const show_wind = getUrlParameter("wind", "false");
+        if (show_wind == "true") {
+            wind_plotter.show(true);
+        } else {
+            wind_plotter.show(false);
         }
     } else {
-        setTrackLoading(false);
+        wind_control.addTo(map);
+        focus_control.addTo(map);
+        L.control.layers(tile_layers).addTo(map);
+
+        marker.addTo(map);
+        live_marker.addTo(map);
     }
 
     let switchSeq = 0;
@@ -411,6 +495,13 @@ async function main() {
             }
             active_plotter.show(false);
             active_plotter = null;
+        }
+        map.closePopup();
+        if (mapAlertBanner) {
+            mapAlertBanner.style.display = 'none';
+        }
+        if (mapAlertFrame) {
+            mapAlertFrame.style.display = 'none';
         }
 
         setTrackLoading(true, `Loading ${selectedLayerKey}...`);
@@ -444,28 +535,31 @@ async function main() {
         }
     });
 
-
-    const live_location_plotter = new LiveLocationMarker(map, live_marker, campaign.start, campaign.end);
-    live_location_plotter.startPlotting(1000);
-
-
-    if (is_screenshot_mode()) {
-        addWindroseToMap(map, campaign).catch((error) => {
-            console.error('Failed to add windrose to map:', error);
-        });
-        const show_wind = getUrlParameter("wind", "false");
-        if (show_wind == "true") {
-            wind_plotter.show(true);
+    const initSeq = switchSeq;
+    setTrackLoading(true, `Loading ${start_key}...`);
+    const initialPlotter = await getOrCreatePlotter(start_key);
+    if (initSeq === switchSeq) {
+        if (initialPlotter) {
+            active_plotter = initialPlotter;
+            active_plotter.show(true);
+            if (isFocused) {
+                active_plotter.setFocus(true);
+            }
+            active_plotter.startPlotting(1000);
+            gas_slider.updateGasType(start_key, active_plotter.measurements);
+            if (start_key !== initial_gas) {
+                gas_display.changeGasType(start_key, unitFor(start_key));
+                if (selector && Array.from(selector.options).some(opt => opt.value === start_key)) {
+                    selector.value = start_key;
+                }
+                document.querySelectorAll<HTMLElement>('.gas-pill').forEach((pill) => {
+                    pill.classList.toggle('active', pill.dataset.gas === start_key);
+                });
+            }
+            updatePeakAndAlertUI(active_plotter);
         } else {
-            wind_plotter.show(false);
+            setTrackLoading(false);
         }
-    } else {
-        wind_control.addTo(map);
-        focus_control.addTo(map);
-        L.control.layers(tile_layers).addTo(map);
-
-        marker.addTo(map);
-        live_marker.addTo(map);
     }
 
 }

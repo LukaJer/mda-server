@@ -171,6 +171,8 @@ Map Display
             transform: translateX(-50%);
             z-index: 1001;
             display: none;
+            width: max-content;
+            max-width: calc(100vw - 24px);
             padding: 12px 24px;
             border-radius: 999px;
             background: #dc2626;
@@ -180,7 +182,8 @@ Map Display
             font-size: 1.08rem;
             font-weight: 800;
             letter-spacing: 0.01em;
-            white-space: nowrap;
+            white-space: normal;
+            text-align: center;
             pointer-events: auto;
             cursor: pointer;
             animation: mapAlertPulse 0.85s ease-in-out infinite;
@@ -191,7 +194,10 @@ Map Display
         }
         #map-alert-frame {
             position: fixed;
-            inset: 0;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 96px;
             z-index: 999;
             pointer-events: none;
             display: none;
@@ -261,6 +267,11 @@ Map Display
             .gas-pill {
                 padding: 7px 12px;
                 font-size: 0.85rem;
+            }
+            #map-alert-banner {
+                padding: 10px 16px;
+                border-radius: 16px;
+                font-size: 0.95rem;
             }
         }
     </style>

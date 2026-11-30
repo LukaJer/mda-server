@@ -1,4 +1,10 @@
 
+interface PollOutcome {
+    hasMore: boolean;
+    finished: boolean;
+    settled: boolean;
+}
+
 export class MeasurementPlotter {
     interval_id: any
     start_datetime: Date
@@ -12,8 +18,11 @@ export class MeasurementPlotter {
     private currentInterval: number = this.baseInterval;
     private pollGeneration: number = 0;
     private abortController: AbortController | null = null;
+    private historicalRetries: number = 0;
+    private static readonly MAX_HISTORICAL_RETRIES = 3;
+    public isCatchingUp: boolean = false;
     public onFinished?: () => void;
-    public onBatch?: (totalCount: number) => void;
+    public onBatch?: (totalCount: number, isCatchingUp: boolean) => void;
     public onPollSettled?: () => void;
 
 
@@ -31,6 +40,16 @@ export class MeasurementPlotter {
       this.url_endpoint_type = url_endpoint_type;
     }
 
+    static parseDateTime(value: unknown): number {
+        if (value instanceof Date) {
+            return value.getTime();
+        }
+        if (typeof value !== 'string') {
+            return NaN;
+        }
+        const normalized = value.trim().replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/, '$1T$2');
+        return Date.parse(normalized);
+    }
     
     startPlotting(interval: number): void {
         this.stopPlotting();
@@ -38,6 +57,7 @@ export class MeasurementPlotter {
         const gen = ++this.pollGeneration;
         this.baseInterval = interval;
         this.currentInterval = this.baseInterval;
+        this.historicalRetries = 0;
 
         const poll = async () => {
             if (!this.isPolling || gen !== this.pollGeneration) return;
@@ -46,25 +66,45 @@ export class MeasurementPlotter {
             this.abortController = ctrl;
 
             try {
-                const hasMoreBacklog = await this.update(ctrl.signal);
+                const outcome = await this.pollOnce(ctrl.signal);
                 if (!this.isPolling || gen !== this.pollGeneration) return;
-                if (!hasMoreBacklog) {
+                if (outcome.settled) {
                     this.onPollSettled?.();
                 }
-                // Fetch remaining backlog batches immediately without waiting (both finished and catching-up live campaigns)
-                this.currentInterval = (this.end_datetime !== null || hasMoreBacklog) ? 0 : this.baseInterval;
-            } catch (error) {
-                if (!this.isPolling || gen !== this.pollGeneration || (error as any)?.name === 'AbortError') {
-                    return;
-                }
-                this.onPollSettled?.();
-                if (this.end_datetime !== null) {
+                if (outcome.finished) {
                     this.stopPlotting();
                     this.onFinished?.();
                     return;
                 }
-                this.currentInterval = Math.min(this.currentInterval * 2, this.maxInterval); // Exponential backoff
-                console.error('No new "' + this.url_endpoint_type + '" data available. Next poll in ' + this.currentInterval/1000 + 's');
+                // Fetch remaining backlog batches immediately without waiting (both finished and catching-up live campaigns)
+                this.currentInterval = (this.end_datetime !== null || outcome.hasMore) ? 0 : this.baseInterval;
+            } catch (error) {
+                if (!this.isPolling || gen !== this.pollGeneration || (error as any)?.name === 'AbortError' || ctrl.signal.aborted) {
+                    return;
+                }
+                this.isCatchingUp = false;
+                if (this.end_datetime !== null) {
+                    const isTransient = (error as any)?.isTransient !== undefined
+                        ? Boolean((error as any).isTransient)
+                        : true;
+                    if (isTransient && this.historicalRetries < MeasurementPlotter.MAX_HISTORICAL_RETRIES) {
+                        this.historicalRetries += 1;
+                        this.currentInterval = 500 * this.historicalRetries;
+                        console.warn(
+                            `Transient error polling "${this.url_endpoint_type}" (retry ${this.historicalRetries}/${MeasurementPlotter.MAX_HISTORICAL_RETRIES}) in ${this.currentInterval}ms`,
+                            error
+                        );
+                    } else {
+                        this.onPollSettled?.();
+                        this.stopPlotting();
+                        this.onFinished?.();
+                        return;
+                    }
+                } else {
+                    this.onPollSettled?.();
+                    this.currentInterval = Math.min(Math.max(this.currentInterval, this.baseInterval) * 2, this.maxInterval); // Exponential backoff
+                    console.error('Error polling "' + this.url_endpoint_type + '" data. Next poll in ' + this.currentInterval / 1000 + 's', error);
+                }
             } finally {
                 if (this.abortController === ctrl) {
                     this.abortController = null;
@@ -81,6 +121,7 @@ export class MeasurementPlotter {
     stopPlotting(): void {
         this.pollGeneration++;
         this.isPolling = false;
+        this.isCatchingUp = false;
         if (this.interval_id) {
             clearTimeout(this.interval_id);
             this.interval_id = null;
@@ -90,27 +131,109 @@ export class MeasurementPlotter {
             this.abortController = null;
         }
     }
-  
-    async update(signal?: AbortSignal): Promise<boolean> {
+
+    private async pollOnce(signal?: AbortSignal): Promise<PollOutcome> {
         const response = await fetch(this.getRequestUrl(), signal ? { signal } : undefined);
-        if (!response.ok) {
-            throw new Error("No data available.");
+        if (signal?.aborted) {
+            return { hasMore: false, finished: false, settled: false };
         }
 
+        const hasMoreHeader = response.headers.get('X-Has-More');
+        const nextStartHeader = response.headers.get('X-Next-Start');
+
+        if (response.status === 412) {
+            this.historicalRetries = 0;
+            if (hasMoreHeader === '1' && nextStartHeader) {
+                const nextMs = MeasurementPlotter.parseDateTime(nextStartHeader);
+                if (!Number.isNaN(nextMs) && nextMs > this.start_datetime.getTime()) {
+                    this.start_datetime = new Date(nextMs);
+                    this.isCatchingUp = true;
+                    return { hasMore: true, finished: false, settled: false };
+                }
+            }
+            this.isCatchingUp = false;
+            return {
+                hasMore: false,
+                finished: this.end_datetime !== null,
+                settled: true,
+            };
+        }
+
+        if (!response.ok) {
+            const isTransient = response.status >= 500 || response.status === 429 || response.status === 408;
+            const err = new Error(`HTTP ${response.status} while polling ${this.url_endpoint_type}`);
+            (err as any).isTransient = isTransient;
+            throw err;
+        }
+
+        this.historicalRetries = 0;
         const data = await response.json();
         if (signal?.aborted) {
-            return false;
+            return { hasMore: false, finished: false, settled: false };
         }
-        this.plotData(data);
+
+        const rows = Array.isArray(data) ? data : [];
+        const prevStartMs = this.start_datetime.getTime();
         // Server Request.DEFAULT_LIMIT is 2000 (interpolation may drop a few unlocated points)
-        return Array.isArray(data) && data.length >= 1500;
+        let hasMore = hasMoreHeader !== null
+            ? hasMoreHeader === '1'
+            : rows.length >= 1500;
+
+        this.isCatchingUp = hasMore;
+
+        const prevSize = this.measurements.size;
+        try {
+            this.plotData(rows);
+        } catch (e) {
+            if ((e as Error)?.message !== 'No new data available.') {
+                throw e;
+            }
+        }
+        const hadNewMeasurements = this.measurements.size > prevSize;
+
+        if (hasMore && nextStartHeader) {
+            const nextMs = MeasurementPlotter.parseDateTime(nextStartHeader);
+            if (!Number.isNaN(nextMs) && nextMs > this.start_datetime.getTime()) {
+                this.start_datetime = new Date(nextMs);
+            }
+        }
+
+        if (!hadNewMeasurements && hasMore && this.start_datetime.getTime() <= prevStartMs) {
+            hasMore = false;
+            this.isCatchingUp = false;
+        }
+
+        if (this.end_datetime !== null) {
+            const finished = hasMoreHeader !== null
+                ? !hasMore
+                : (!hasMore && !hadNewMeasurements);
+            return {
+                hasMore: !finished,
+                finished,
+                settled: finished,
+            };
+        }
+
+        return {
+            hasMore,
+            finished: false,
+            settled: !hasMore,
+        };
+    }
+  
+    async update(signal?: AbortSignal): Promise<boolean> {
+        const outcome = await this.pollOnce(signal);
+        return outcome.hasMore;
     }
 
     plotData(data: any[]): void {
         let new_measurements = false;
         data.forEach((measurement) => {
             if (!this.measurements.has(measurement.datetime)) {
-                this.start_datetime = new Date(measurement.datetime);
+                const ms = MeasurementPlotter.parseDateTime(measurement.datetime);
+                if (!Number.isNaN(ms)) {
+                    this.start_datetime = new Date(ms);
+                }
                 this.measurements.set(measurement.datetime, measurement);
                 this.drawMeasurement(measurement);
                 this.previous_measurement = measurement;
@@ -118,11 +241,10 @@ export class MeasurementPlotter {
             }
         });
 
-        if (!new_measurements) {
-            throw new Error("No new data available.");
+        if (new_measurements) {
+            this.onBatchPlotted();
+            this.onBatch?.(this.measurements.size, this.isCatchingUp);
         }
-        this.onBatchPlotted();
-        this.onBatch?.(this.measurements.size);
     }
 
     protected onBatchPlotted(): void {}

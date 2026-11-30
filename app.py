@@ -10,6 +10,7 @@ import re
 import secrets
 import sqlite3
 import subprocess
+import tempfile
 import threading
 import time
 from configparser import ConfigParser
@@ -19,6 +20,7 @@ from typing import List
 from flask import Flask, Response, request, jsonify, render_template, redirect, send_file, session, stream_with_context
 import numpy as np
 from sqlalchemy import event
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from models.average_wind_measurement_with_location import AverageWindMeasurementWithLocation
 from models.base_model import db
@@ -72,6 +74,53 @@ DEVICES_CONFIG_PATH = os.path.abspath(
 SETTINGS_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "settings.json")
 )
+_settings_lock = threading.RLock()
+_PIN_PBKDF2_METHOD = "pbkdf2:sha256:200000"
+_fallback_pin_cache: dict[str, str] = {}
+
+
+def _is_valid_pin_hash(val: object) -> bool:
+    """Return True if val is a valid PBKDF2-SHA256 password hash string."""
+    if not isinstance(val, str):
+        return False
+    parts = val.split("$")
+    if len(parts) != 3:
+        return False
+    method_parts = parts[0].split(":")
+    if len(method_parts) != 3 or method_parts[0] != "pbkdf2" or method_parts[1] != "sha256":
+        return False
+    try:
+        iters = int(method_parts[2])
+    except ValueError:
+        return False
+    return iters >= 1000 and bool(parts[1]) and bool(parts[2])
+
+
+def _hash_pin(pin: str) -> str:
+    """Hash a 4-digit PIN using salted PBKDF2-SHA256."""
+    return generate_password_hash(pin, method=_PIN_PBKDF2_METHOD)
+
+
+def _verify_pin(pin: str, pin_hash: str) -> bool:
+    """Verify a candidate PIN against a stored PBKDF2-SHA256 hash."""
+    if not isinstance(pin, str) or not _is_valid_pin_hash(pin_hash):
+        return False
+    return check_password_hash(pin_hash, pin)
+
+
+def _get_default_pin() -> str:
+    env_pin = os.environ.get("MDA_ADMIN_PIN", "")
+    return env_pin if re.fullmatch(r"\d{4}", env_pin) else "1234"
+
+
+def _get_fallback_pin_hash() -> str:
+    pin = _get_default_pin()
+    with _settings_lock:
+        cached = _fallback_pin_cache.get(pin)
+        if cached is None:
+            cached = _hash_pin(pin)
+            _fallback_pin_cache[pin] = cached
+        return cached
 
 
 def default_settings() -> dict:
@@ -136,7 +185,8 @@ def default_settings() -> dict:
             },
         },
         "security": {
-            "pin": os.environ.get("MDA_ADMIN_PIN", "1234") if re.fullmatch(r"\d{4}", os.environ.get("MDA_ADMIN_PIN", "")) else "1234",
+            "pin_hash": _get_fallback_pin_hash(),
+            "pin_epoch": 1,
         },
     }
 
@@ -253,50 +303,95 @@ def _is_valid_tile_source_url(url: object) -> bool:
 
 
 def load_settings() -> dict:
-    base = default_settings()
-    try:
-        with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict) and isinstance(data.get("map"), dict):
-            base["map"].update(data["map"])
-            if isinstance(data["map"].get("cache_bbox"), dict):
-                base["map"]["cache_bbox"].update(data["map"]["cache_bbox"])
-        if isinstance(data, dict) and isinstance(data.get("alerts"), dict):
-            a = data["alerts"]
-            if isinstance(a.get("enabled"), bool):
-                base["alerts"]["enabled"] = a["enabled"]
-            if a.get("trigger_mode") in ("count", "duration"):
-                base["alerts"]["trigger_mode"] = a["trigger_mode"]
-            if isinstance(a.get("consecutive_count"), int) and not isinstance(a.get("consecutive_count"), bool):
-                base["alerts"]["consecutive_count"] = max(1, min(100, a["consecutive_count"]))
-            if isinstance(a.get("duration_seconds"), (int, float)) and not isinstance(a.get("duration_seconds"), bool) and math.isfinite(a["duration_seconds"]):
-                base["alerts"]["duration_seconds"] = max(1, min(3600, int(a["duration_seconds"])))
-            if isinstance(a.get("species_enabled"), dict):
-                for sp, en in a["species_enabled"].items():
-                    if sp in base["alerts"]["species_enabled"] and isinstance(en, bool):
-                        base["alerts"]["species_enabled"][sp] = en
-            if isinstance(a.get("thresholds"), dict):
-                for sp, val in a["thresholds"].items():
-                    if sp in base["alerts"]["thresholds"]:
-                        if val is None:
-                            base["alerts"]["thresholds"][sp] = None
-                        elif isinstance(val, (int, float)) and math.isfinite(val) and val > 0:
-                            base["alerts"]["thresholds"][sp] = float(val)
-            if isinstance(a.get("map_actions"), dict):
-                for act in ("show_banner", "flash_border", "jump_to_peak", "play_sound"):
-                    if isinstance(a["map_actions"].get(act), bool):
-                        base["alerts"]["map_actions"][act] = a["map_actions"][act]
-        if isinstance(data, dict) and isinstance(data.get("security"), dict):
-            pin_val = data["security"].get("pin")
-            if isinstance(pin_val, str) and re.fullmatch(r"\d{4}", pin_val):
-                base["security"]["pin"] = pin_val
-    except (OSError, json.JSONDecodeError):
-        pass
-    return base
+    with _settings_lock:
+        base = default_settings()
+        needs_migration = False
+        try:
+            with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("map"), dict):
+                m = data["map"]
+                if isinstance(m.get("default_layer"), str) and m["default_layer"] in {"OSM", "Local", "LocalG", "MBTiles", "MBTilesG"}:
+                    base["map"]["default_layer"] = m["default_layer"]
+                if isinstance(m.get("color_palette"), str) and m["color_palette"] in {"default", "plasma", "turbo"}:
+                    base["map"]["color_palette"] = m["color_palette"]
+                if isinstance(m.get("active_mbtiles"), str) and (m["active_mbtiles"] == "" or _MBTILES_NAME_RE.match(m["active_mbtiles"])):
+                    base["map"]["active_mbtiles"] = m["active_mbtiles"]
+                if isinstance(m.get("mbtiles_descriptions"), dict):
+                    base["map"]["mbtiles_descriptions"] = {
+                        k: v.strip()
+                        for k, v in m["mbtiles_descriptions"].items()
+                        if isinstance(k, str) and _MBTILES_NAME_RE.match(k) and isinstance(v, str)
+                    }
+                if isinstance(m.get("cached_layers"), list):
+                    base["map"]["cached_layers"] = [
+                        l for l in m["cached_layers"] if isinstance(l, str) and l in ("Local", "LocalG")
+                    ]
+                if isinstance(m.get("cache_bbox"), dict):
+                    for k in ("lat_min", "lat_max", "lon_min", "lon_max"):
+                        v = m["cache_bbox"].get(k)
+                        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+                            base["map"]["cache_bbox"][k] = float(v)
+                if isinstance(m.get("cache_zooms"), list):
+                    valid_zooms = [
+                        z for z in m["cache_zooms"]
+                        if isinstance(z, int) and not isinstance(z, bool) and 1 <= z <= 19
+                    ]
+                    if valid_zooms or m["cache_zooms"] == []:
+                        base["map"]["cache_zooms"] = sorted(set(valid_zooms))
+                if _is_valid_tile_source_url(m.get("tile_source_url")):
+                    base["map"]["tile_source_url"] = m["tile_source_url"].strip()
+            if isinstance(data, dict) and isinstance(data.get("alerts"), dict):
+                a = data["alerts"]
+                if isinstance(a.get("enabled"), bool):
+                    base["alerts"]["enabled"] = a["enabled"]
+                if a.get("trigger_mode") in ("count", "duration"):
+                    base["alerts"]["trigger_mode"] = a["trigger_mode"]
+                if isinstance(a.get("consecutive_count"), int) and not isinstance(a.get("consecutive_count"), bool):
+                    base["alerts"]["consecutive_count"] = max(1, min(100, a["consecutive_count"]))
+                if isinstance(a.get("duration_seconds"), (int, float)) and not isinstance(a.get("duration_seconds"), bool) and math.isfinite(a["duration_seconds"]):
+                    base["alerts"]["duration_seconds"] = max(1, min(3600, int(a["duration_seconds"])))
+                if isinstance(a.get("species_enabled"), dict):
+                    for sp, en in a["species_enabled"].items():
+                        if sp in base["alerts"]["species_enabled"] and isinstance(en, bool):
+                            base["alerts"]["species_enabled"][sp] = en
+                if isinstance(a.get("thresholds"), dict):
+                    for sp, val in a["thresholds"].items():
+                        if sp in base["alerts"]["thresholds"]:
+                            if val is None:
+                                base["alerts"]["thresholds"][sp] = None
+                            elif isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val > 0:
+                                base["alerts"]["thresholds"][sp] = float(val)
+                if isinstance(a.get("map_actions"), dict):
+                    for act in ("show_banner", "flash_border", "jump_to_peak", "play_sound"):
+                        if isinstance(a["map_actions"].get(act), bool):
+                            base["alerts"]["map_actions"][act] = a["map_actions"][act]
+            if isinstance(data, dict) and isinstance(data.get("security"), dict):
+                sec = data["security"]
+                epoch_val = sec.get("pin_epoch")
+                if isinstance(epoch_val, int) and not isinstance(epoch_val, bool) and epoch_val >= 1:
+                    base["security"]["pin_epoch"] = epoch_val
+                pin_hash_val = sec.get("pin_hash")
+                pin_val = sec.get("pin")
+                if _is_valid_pin_hash(pin_hash_val):
+                    base["security"]["pin_hash"] = pin_hash_val
+                    if "pin" in sec:
+                        needs_migration = True
+                elif isinstance(pin_val, str) and re.fullmatch(r"\d{4}", pin_val):
+                    base["security"]["pin_hash"] = _hash_pin(pin_val)
+                    needs_migration = True
+        except (OSError, json.JSONDecodeError):
+            pass
+        if needs_migration:
+            try:
+                save_settings(base)
+            except OSError:
+                pass
+        return base
 
 
 def public_settings(settings: dict) -> dict:
-    """Return settings safe to expose to unauthenticated UI clients (no PIN)."""
+    """Return settings safe to expose to unauthenticated UI clients (no security/PIN)."""
     return {
         "map": settings.get("map", {}),
         "alerts": settings.get("alerts", {}),
@@ -304,8 +399,38 @@ def public_settings(settings: dict) -> dict:
 
 
 def save_settings(settings: dict) -> None:
-    with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
-        json.dump(settings, f, indent=2)
+    """Atomically write settings.json with 0600 permissions under _settings_lock."""
+    with _settings_lock:
+        payload = dict(settings)
+        if isinstance(payload.get("security"), dict):
+            sec_copy = dict(payload["security"])
+            sec_copy.pop("pin", None)
+            payload["security"] = sec_copy
+        settings_dir = os.path.dirname(os.path.abspath(SETTINGS_PATH))
+        os.makedirs(settings_dir, exist_ok=True)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=settings_dir,
+                prefix=".settings_",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                tmp_path = f.name
+                os.chmod(tmp_path, 0o600)
+                json.dump(payload, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, SETTINGS_PATH)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
 
 def load_devices_config() -> dict:
@@ -361,30 +486,70 @@ def _finite_float(val):
 def _load_or_create_secret_key() -> str:
     env_key = os.environ.get("MDA_SECRET_KEY")
     if env_key:
+        if len(env_key) < 32 or len(env_key.strip()) < 32:
+            raise ValueError("MDA_SECRET_KEY must be at least 32 characters")
         return env_key
     secret_path = os.path.join(os.path.dirname(__file__), "instance", ".flask_secret")
     try:
         with open(secret_path, "r", encoding="utf-8") as f:
             key = f.read().strip()
         if len(key) >= 32:
+            try:
+                if (os.stat(secret_path).st_mode & 0o777) != 0o600:
+                    os.chmod(secret_path, 0o600)
+            except OSError:
+                pass
             return key
     except OSError:
         pass
     key = secrets.token_hex(32)
+    os.makedirs(os.path.dirname(secret_path), exist_ok=True)
     try:
-        os.makedirs(os.path.dirname(secret_path), exist_ok=True)
-        with open(secret_path, "w", encoding="utf-8") as f:
-            f.write(key)
+        fd = os.open(secret_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        for _ in range(5):
+            try:
+                with open(secret_path, "r", encoding="utf-8") as f:
+                    existing = f.read().strip()
+                if len(existing) >= 32:
+                    try:
+                        if (os.stat(secret_path).st_mode & 0o777) != 0o600:
+                            os.chmod(secret_path, 0o600)
+                    except OSError:
+                        pass
+                    return existing
+            except OSError:
+                pass
+            time.sleep(0.01)
+        return key
     except OSError:
-        pass
+        return key
+    try:
+        f = os.fdopen(fd, "w", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
+    with f:
+        try:
+            os.fchmod(f.fileno(), 0o600)
+        except OSError:
+            pass
+        f.write(key)
+        f.flush()
+        os.fsync(f.fileno())
     return key
 
 
 def create_app() -> Flask:
     app = Flask(__name__)
     app.secret_key = _load_or_create_secret_key()
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    app.config["SESSION_COOKIE_HTTPONLY"] = True
     app.config['ACCEPT_MEASUREMENT_DATA'] = True
-    app.config["SQLALCHEMY_DATABASE_URI"] = get_db_config()
+    db_uri = get_db_config()
+    app.config["SQLALCHEMY_DATABASE_URI"] = db_uri
+    if db_uri != "sqlite:///:memory:":
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_size": 16, "max_overflow": 8}
     db.init_app(app)
 
     live_cache = {
@@ -400,6 +565,55 @@ def create_app() -> Flask:
     startup_max_ids = {"gas": 0, "location": 0, "wind": 0, "log": 0}
     sse_semaphore = threading.BoundedSemaphore(8)
     SSE_MAX_LIFETIME_SECONDS = 90.0
+    ADMIN_SESSION_TTL_SECONDS = 7200
+    AUTH_MAX_FAILURES = 5
+    AUTH_WINDOW_SECONDS = 300.0
+    AUTH_LOCKOUT_SECONDS = 60.0
+    auth_rate_lock = threading.Lock()
+    auth_attempts: dict[str, dict] = {}
+
+    def _clear_admin_session() -> None:
+        session.pop("admin_unlocked", None)
+        session.pop("pin_epoch", None)
+        session.pop("unlocked_at", None)
+
+    def _is_admin_session_valid() -> bool:
+        if not session.get("admin_unlocked"):
+            return False
+        unlocked_at = session.get("unlocked_at")
+        sess_epoch = session.get("pin_epoch")
+        now_ts = time.time()
+        if (
+            not isinstance(unlocked_at, (int, float))
+            or isinstance(unlocked_at, bool)
+            or not math.isfinite(unlocked_at)
+            or (now_ts - unlocked_at) > ADMIN_SESSION_TTL_SECONDS
+            or unlocked_at > now_ts + 60.0
+        ):
+            _clear_admin_session()
+            return False
+        if not isinstance(sess_epoch, int) or isinstance(sess_epoch, bool):
+            _clear_admin_session()
+            return False
+        current_epoch = load_settings()["security"]["pin_epoch"]
+        if sess_epoch != current_epoch:
+            _clear_admin_session()
+            return False
+        return True
+
+    def _require_admin_pin():
+        if not _is_admin_session_valid():
+            return jsonify({"error": "PIN required", "locked": True}), 401
+        return None
+
+    def _admin_pin_required(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            denied = _require_admin_pin()
+            if denied is not None:
+                return denied
+            return func(*args, **kwargs)
+        return wrapper
 
     def _notify_live_update(bump_campaigns: bool = False, bump_settings: bool = False) -> None:
         with live_cache_cond:
@@ -460,7 +674,9 @@ def create_app() -> Flask:
                 except (KeyError, ValueError, TypeError) as e:
                     return {"error": f"Invalid measurement payload at index {idx}: {e}"}, 400
 
-            if measurement_type != "log" and not app.config.get("ACCEPT_MEASUREMENT_DATA", True):
+            with live_cache_lock:
+                accepting = app.config.get("ACCEPT_MEASUREMENT_DATA", True)
+            if measurement_type != "log" and not accepting:
                 for m in measurements:
                     _update_live_cache(measurement_type, m)
                 _notify_live_update()
@@ -484,7 +700,9 @@ def create_app() -> Flask:
         except (KeyError, ValueError, TypeError) as e:
             return {"error": f"Invalid measurement payload: {e}"}, 400
 
-        if measurement_type != "log" and not app.config.get("ACCEPT_MEASUREMENT_DATA", True):
+        with live_cache_lock:
+            accepting = app.config.get("ACCEPT_MEASUREMENT_DATA", True)
+        if measurement_type != "log" and not accepting:
             _update_live_cache(measurement_type, measurement)
             _notify_live_update()
             return {"paused": True, "message": "Measurement recording is paused"}, 200
@@ -500,6 +718,7 @@ def create_app() -> Flask:
         return {"success": "Successfully added measurement to database"}, 201
 
     @app.get("/measurement/log")
+    @_admin_pin_required
     @timeit
     @serialize
     def get_logs():
@@ -542,25 +761,49 @@ def create_app() -> Flask:
 
     @app.get("/measurement/gas")
     @timeit
-    @serialize
     def get_gas_measurements():
-        measurement_request = Request(request.args)
-        measurements = GasMeasurement.get_data(measurement_request)
+        try:
+            measurement_request = Request(request.args)
+            measurements = GasMeasurement.get_data(measurement_request)
+            if len(measurements) == 0:
+                return {"error": "No measurements available"}, 412
 
-        if not measurement_request.with_location or not measurements:
-            return measurements
+            has_more = (
+                "1"
+                if (
+                    measurement_request.limit is not None
+                    and measurement_request.limit > 0
+                    and len(measurements) >= measurement_request.limit
+                )
+                else "0"
+            )
+            next_start = measurements[-1].datetime.isoformat()
 
-        buf = datetime.timedelta(seconds=Interpolator.MAX_INTERPOLATION_DISTANCE)
-        locations = LocationMeasurement.get_data(
-            measurement_request,
-            apply_limit=False,
-            start_datetime=measurements[0].datetime - buf,
-            end_datetime=measurements[-1].datetime + buf,
-        )
+            if not measurement_request.with_location:
+                payload = [m.serialize() for m in measurements]
+            else:
+                buf = datetime.timedelta(seconds=Interpolator.MAX_INTERPOLATION_DISTANCE)
+                locations = LocationMeasurement.get_data(
+                    measurement_request,
+                    apply_limit=False,
+                    start_datetime=measurements[0].datetime - buf,
+                    end_datetime=measurements[-1].datetime + buf,
+                )
+                measurements_with_locations = Interpolator.interpolate_measurements(
+                    measurements, locations, GasMeasurementWithLocation
+                )
+                payload = [m.serialize() for m in measurements_with_locations]
 
-        measurements_with_locations = Interpolator.interpolate_measurements(
-            measurements, locations, GasMeasurementWithLocation)
-        return measurements_with_locations
+            resp = jsonify(payload)
+            resp.headers["X-Has-More"] = has_more
+            resp.headers["X-Next-Start"] = next_start
+            return resp
+        except KeyError:
+            return {"error": "Invalid measurement type"}, 415
+        except HttpException as error:
+            return {"error": str(error)}, error.error_code
+        except Exception as error:
+            return {"error": str(error)}, 500
 
     @app.get('/campaign/<int:campaign_id>/span')
     def campaign_span(campaign_id: int):
@@ -631,6 +874,10 @@ def create_app() -> Flask:
     @app.route('/campaign',  methods=['POST', 'GET'])
     def campaign():
         if request.method == 'GET':
+            with live_cache_lock:
+                camp_ver = state_versions["campaigns"]
+                sett_ver = state_versions["settings"]
+                recording_enabled = app.config.get("ACCEPT_MEASUREMENT_DATA", True)
             now = datetime.datetime.now()
             campaigns = db.session.execute(
                 db.select(Campaign)
@@ -653,9 +900,11 @@ def create_app() -> Flask:
                 short_campaigns=short_campaigns,
                 devices_config=load_devices_config(),
                 settings=public_settings(load_settings()),
-                admin_unlocked=bool(session.get("admin_unlocked")),
+                admin_unlocked=_is_admin_session_valid(),
+                campaigns_version=camp_ver,
+                settings_version=sett_ver,
                 now=now,
-                enable_measurements=app.config["ACCEPT_MEASUREMENT_DATA"])
+                enable_measurements=recording_enabled)
         else:
             campaign_id = int(request.form.get('id') or 0)
             start = ApiHelper.get_datetime_if_set(request.form['start'])
@@ -722,7 +971,7 @@ def create_app() -> Flask:
             _notify_live_update(bump_campaigns=True)
         return redirect('/campaign')
 
-    def _build_live_payload(include_db: bool = True) -> dict:
+    def _build_live_payload_with_version(include_db: bool = True) -> tuple[dict, int]:
         now = datetime.datetime.now()
         gas_data = {}
         loc_data = None
@@ -790,7 +1039,7 @@ def create_app() -> Flask:
                         "age_seconds": max(0.0, (now - lg.datetime).total_seconds()),
                     }
 
-        # Overlay live_cache so paused instruments still show live readouts
+        # Overlay live_cache and snapshot version/paused flags atomically
         with live_cache_lock:
             for g_type, cached in live_cache["gas"].items():
                 db_entry = gas_data.get(g_type)
@@ -830,13 +1079,14 @@ def create_app() -> Flask:
                         "age_seconds": max(0.0, (now - c_log["datetime"]).total_seconds()),
                     }
 
-        with live_cache_lock:
             camp_ver = state_versions["campaigns"]
             sett_ver = state_versions["settings"]
+            paused = not app.config.get("ACCEPT_MEASUREMENT_DATA", True)
+            version = live_cache_version[0]
 
-        return {
+        payload = {
             "server_time": now.isoformat(),
-            "paused": not app.config.get("ACCEPT_MEASUREMENT_DATA", True),
+            "paused": paused,
             "campaigns_version": camp_ver,
             "settings_version": sett_ver,
             "gas": gas_data,
@@ -844,6 +1094,10 @@ def create_app() -> Flask:
             "wind": wind_data,
             "logs": logs_data,
         }
+        return payload, version
+
+    def _build_live_payload(include_db: bool = True) -> dict:
+        return _build_live_payload_with_version(include_db=include_db)[0]
 
     @app.get('/api/live')
     def api_live():
@@ -851,19 +1105,30 @@ def create_app() -> Flask:
 
     @app.get('/api/live/stream')
     def api_live_stream():
+        if request.method == "HEAD":
+            return Response("", status=200, mimetype="text/event-stream")
+
         if not sse_semaphore.acquire(blocking=False):
             return {"error": "Too many live stream clients"}, 503
+
+        released = False
+        release_lock = threading.Lock()
+
+        def release_once() -> None:
+            nonlocal released
+            with release_lock:
+                if not released:
+                    released = True
+                    sse_semaphore.release()
 
         once = request.args.get('once', '').lower() in ('1', 'true', 'yes')
 
         def event_stream():
             try:
                 try:
-                    snapshot = _build_live_payload(include_db=True)
+                    snapshot, last_version = _build_live_payload_with_version(include_db=True)
                 finally:
                     db.session.remove()
-                with live_cache_cond:
-                    last_version = live_cache_version[0]
                 yield f"data: {json.dumps(snapshot, allow_nan=False)}\n\n"
                 if once:
                     return
@@ -877,48 +1142,87 @@ def create_app() -> Flask:
                         cur_version = live_cache_version[0]
                     if cur_version != last_version:
                         time.sleep(0.05)
-                        with live_cache_cond:
-                            last_version = live_cache_version[0]
                     if time.monotonic() >= deadline:
                         break
-                    yield f"data: {json.dumps(_build_live_payload(include_db=False), allow_nan=False)}\n\n"
+                    payload, last_version = _build_live_payload_with_version(include_db=False)
+                    yield f"data: {json.dumps(payload, allow_nan=False)}\n\n"
             except GeneratorExit:
                 return
             finally:
-                sse_semaphore.release()
+                release_once()
 
-        return Response(
-            stream_with_context(event_stream()),
-            mimetype="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "X-Accel-Buffering": "no",
-                "Connection": "keep-alive",
-            },
-        )
-
-    def _require_admin_pin():
-        if not session.get("admin_unlocked"):
-            return jsonify({"error": "PIN required", "locked": True}), 401
-        return None
+        try:
+            resp = Response(
+                stream_with_context(event_stream()),
+                mimetype="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "X-Accel-Buffering": "no",
+                    "Connection": "keep-alive",
+                },
+            )
+            resp.call_on_close(release_once)
+            return resp
+        except Exception:
+            release_once()
+            raise
 
     @app.get('/api/auth/status')
     def api_auth_status():
-        return jsonify({"unlocked": bool(session.get("admin_unlocked"))})
+        return jsonify({"unlocked": _is_admin_session_valid()})
 
     @app.post('/api/auth/unlock')
     def api_auth_unlock():
-        payload = request.get_json(silent=True) or {}
-        pin = str(payload.get("pin") or "").strip()
-        expected = load_settings()["security"]["pin"]
-        if re.fullmatch(r"\d{4}", pin) and hmac.compare_digest(pin, expected):
+        client_ip = request.remote_addr or "unknown"
+        now_mono = time.monotonic()
+        with auth_rate_lock:
+            rec = auth_attempts.get(client_ip)
+            if rec is not None and rec["locked_until"] > now_mono:
+                retry_after = max(1, math.ceil(rec["locked_until"] - now_mono))
+                resp = jsonify({
+                    "error": f"Too many failed attempts. Try again in {retry_after}s.",
+                    "unlocked": False,
+                    "retry_after": retry_after,
+                })
+                resp.status_code = 429
+                resp.headers["Retry-After"] = str(retry_after)
+                return resp
+
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Request must be a JSON object"}), 400
+
+        raw_pin = payload.get("pin")
+        pin = raw_pin.strip() if isinstance(raw_pin, str) else ""
+        sec = load_settings()["security"]
+        if re.fullmatch(r"\d{4}", pin) and _verify_pin(pin, sec["pin_hash"]):
+            with auth_rate_lock:
+                auth_attempts.pop(client_ip, None)
             session["admin_unlocked"] = True
+            session["pin_epoch"] = sec["pin_epoch"]
+            session["unlocked_at"] = time.time()
             return jsonify({"unlocked": True})
+
+        with auth_rate_lock:
+            cutoff = now_mono - AUTH_WINDOW_SECONDS
+            if len(auth_attempts) > 1024:
+                stale_ips = [
+                    ip for ip, info in auth_attempts.items()
+                    if info["locked_until"] <= now_mono and not any(t >= cutoff for t in info["failures"])
+                ]
+                for ip in stale_ips:
+                    auth_attempts.pop(ip, None)
+            rec = auth_attempts.setdefault(client_ip, {"failures": [], "locked_until": 0.0})
+            rec["failures"] = [ts for ts in rec["failures"] if ts >= cutoff]
+            rec["failures"].append(now_mono)
+            if len(rec["failures"]) >= AUTH_MAX_FAILURES:
+                rec["locked_until"] = now_mono + AUTH_LOCKOUT_SECONDS
+                rec["failures"].clear()
         return jsonify({"error": "Incorrect 4-digit PIN", "unlocked": False}), 403
 
     @app.post('/api/auth/lock')
     def api_auth_lock():
-        session.pop("admin_unlocked", None)
+        _clear_admin_session()
         return jsonify({"unlocked": False})
 
     @app.post('/api/auth/pin')
@@ -926,13 +1230,27 @@ def create_app() -> Flask:
         denied = _require_admin_pin()
         if denied is not None:
             return denied
-        payload = request.get_json(silent=True) or {}
-        new_pin = str(payload.get("pin") or "").strip()
-        if not re.fullmatch(r"\d{4}", new_pin):
-            return jsonify({"error": "PIN must be exactly 4 digits"}), 400
-        current = load_settings()
-        current["security"]["pin"] = new_pin
-        save_settings(current)
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Request must be a JSON object"}), 400
+        raw_current = payload.get("current_pin")
+        raw_new = payload.get("pin")
+        current_pin = raw_current.strip() if isinstance(raw_current, str) else ""
+        new_pin = raw_new.strip() if isinstance(raw_new, str) else ""
+        with _settings_lock:
+            current = load_settings()
+            if not re.fullmatch(r"\d{4}", current_pin) or not _verify_pin(current_pin, current["security"]["pin_hash"]):
+                return jsonify({"error": "Incorrect current PIN"}), 403
+            if not re.fullmatch(r"\d{4}", new_pin):
+                return jsonify({"error": "PIN must be exactly 4 digits"}), 400
+            current["security"]["pin_hash"] = _hash_pin(new_pin)
+            current["security"].pop("pin", None)
+            new_epoch = int(current["security"].get("pin_epoch") or 1) + 1
+            current["security"]["pin_epoch"] = new_epoch
+            save_settings(current)
+        session["admin_unlocked"] = True
+        session["pin_epoch"] = new_epoch
+        session["unlocked_at"] = time.time()
         return jsonify({"status": "saved"})
 
     @app.get('/api/logs')
@@ -1062,116 +1380,155 @@ def create_app() -> Flask:
         if not isinstance(payload, dict):
             return {"error": "Request must be a JSON object"}, 400
 
-        current = load_settings()
-        if isinstance(payload.get("map"), dict):
-            m = payload["map"]
-            valid_layers = {"OSM", "Local", "LocalG", "MBTiles", "MBTilesG"}
-            if m.get("default_layer") in valid_layers:
-                current["map"]["default_layer"] = m["default_layer"]
-            valid_palettes = {"default", "plasma", "turbo"}
-            if "color_palette" in m:
-                if m.get("color_palette") in valid_palettes:
-                    current["map"]["color_palette"] = m["color_palette"]
-                else:
-                    return {"error": "Invalid color_palette"}, 400
-            if "active_mbtiles" in m:
-                am = m.get("active_mbtiles")
-                if am == "" or (isinstance(am, str) and _MBTILES_NAME_RE.match(am)):
-                    current["map"]["active_mbtiles"] = am
-                else:
-                    return {"error": "Invalid active_mbtiles filename"}, 400
-            if isinstance(m.get("mbtiles_descriptions"), dict):
-                descs = dict(current["map"].get("mbtiles_descriptions") or {})
-                for k, v in m["mbtiles_descriptions"].items():
-                    if isinstance(k, str) and _MBTILES_NAME_RE.match(k) and isinstance(v, str):
-                        descs[k] = v.strip()
-                current["map"]["mbtiles_descriptions"] = descs
-            if isinstance(m.get("cached_layers"), list):
-                current["map"]["cached_layers"] = [
-                    l for l in m["cached_layers"] if l in ("Local", "LocalG")
-                ]
-            if isinstance(m.get("cache_bbox"), dict):
-                try:
-                    bbox = m["cache_bbox"]
-                    current["map"]["cache_bbox"] = {
-                        "lat_min": float(bbox["lat_min"]),
-                        "lat_max": float(bbox["lat_max"]),
-                        "lon_min": float(bbox["lon_min"]),
-                        "lon_max": float(bbox["lon_max"]),
-                    }
-                except (KeyError, TypeError, ValueError):
-                    return {"error": "Invalid cache_bbox coordinates"}, 400
-            if isinstance(m.get("cache_zooms"), list):
-                try:
-                    zooms = sorted({
-                        int(z) for z in m["cache_zooms"] if 1 <= int(z) <= 19
-                    })
-                    current["map"]["cache_zooms"] = zooms
-                except (TypeError, ValueError):
-                    return {"error": "Invalid cache_zooms"}, 400
-            if "tile_source_url" in m:
-                t_url = (m.get("tile_source_url") or "").strip() if isinstance(m.get("tile_source_url"), str) else ""
-                if not _is_valid_tile_source_url(t_url):
-                    return {"error": "Tile source URL must start with http:// or https:// and include {z}, {x}, {y}"}, 400
-                current["map"]["tile_source_url"] = t_url
-
-        if isinstance(payload.get("alerts"), dict):
-            a = payload["alerts"]
-            if "enabled" in a:
-                if not isinstance(a["enabled"], bool):
-                    return {"error": "alerts.enabled must be a boolean"}, 400
-                current["alerts"]["enabled"] = a["enabled"]
-            if "trigger_mode" in a:
-                if a["trigger_mode"] not in ("count", "duration"):
-                    return {"error": "alerts.trigger_mode must be 'count' or 'duration'"}, 400
-                current["alerts"]["trigger_mode"] = a["trigger_mode"]
-            if "consecutive_count" in a:
-                try:
-                    cnt = int(a["consecutive_count"])
-                except (TypeError, ValueError):
-                    return {"error": "alerts.consecutive_count must be an integer"}, 400
-                if not (1 <= cnt <= 100):
-                    return {"error": "alerts.consecutive_count must be between 1 and 100"}, 400
-                current["alerts"]["consecutive_count"] = cnt
-            if "duration_seconds" in a:
-                try:
-                    dur = int(a["duration_seconds"])
-                except (TypeError, ValueError):
-                    return {"error": "alerts.duration_seconds must be an integer"}, 400
-                if not (1 <= dur <= 3600):
-                    return {"error": "alerts.duration_seconds must be between 1 and 3600"}, 400
-                current["alerts"]["duration_seconds"] = dur
-            if isinstance(a.get("species_enabled"), dict):
-                known_en = current["alerts"]["species_enabled"]
-                for sp, en in a["species_enabled"].items():
-                    if sp in known_en:
-                        if not isinstance(en, bool):
-                            return {"error": f"alerts.species_enabled.{sp} must be a boolean"}, 400
-                        known_en[sp] = en
-            if isinstance(a.get("thresholds"), dict):
-                known = current["alerts"]["thresholds"]
-                for sp, val in a["thresholds"].items():
-                    if sp not in known:
-                        continue
-                    if val is None or val == "":
-                        known[sp] = None
+        with _settings_lock:
+            current = load_settings()
+            if "map" in payload and payload["map"] is not None:
+                if not isinstance(payload["map"], dict):
+                    return {"error": "Invalid map settings"}, 400
+                m = payload["map"]
+                valid_layers = {"OSM", "Local", "LocalG", "MBTiles", "MBTilesG"}
+                if "default_layer" in m:
+                    dl = m.get("default_layer")
+                    if isinstance(dl, str) and dl in valid_layers:
+                        current["map"]["default_layer"] = dl
                     else:
+                        return {"error": "Invalid default_layer"}, 400
+                valid_palettes = {"default", "plasma", "turbo"}
+                if "color_palette" in m:
+                    cp = m.get("color_palette")
+                    if isinstance(cp, str) and cp in valid_palettes:
+                        current["map"]["color_palette"] = cp
+                    else:
+                        return {"error": "Invalid color_palette"}, 400
+                if "active_mbtiles" in m:
+                    am = m.get("active_mbtiles")
+                    if am == "" or (isinstance(am, str) and _MBTILES_NAME_RE.match(am)):
+                        current["map"]["active_mbtiles"] = am
+                    else:
+                        return {"error": "Invalid active_mbtiles filename"}, 400
+                if isinstance(m.get("mbtiles_descriptions"), dict):
+                    descs = dict(current["map"].get("mbtiles_descriptions") or {})
+                    for k, v in m["mbtiles_descriptions"].items():
+                        if isinstance(k, str) and _MBTILES_NAME_RE.match(k) and isinstance(v, str):
+                            descs[k] = v.strip()
+                    current["map"]["mbtiles_descriptions"] = descs
+                if isinstance(m.get("cached_layers"), list):
+                    current["map"]["cached_layers"] = [
+                        l for l in m["cached_layers"] if isinstance(l, str) and l in ("Local", "LocalG")
+                    ]
+                if "cache_bbox" in m:
+                    bbox = m.get("cache_bbox")
+                    if not isinstance(bbox, dict):
+                        return {"error": "Invalid cache_bbox coordinates"}, 400
+                    parsed_bbox = {}
+                    for coord_key in ("lat_min", "lat_max", "lon_min", "lon_max"):
+                        raw_coord = bbox.get(coord_key)
+                        if isinstance(raw_coord, bool):
+                            return {"error": "Invalid cache_bbox coordinates"}, 400
                         try:
-                            num = float(val)
+                            coord_val = float(raw_coord)
                         except (TypeError, ValueError):
-                            return {"error": f"Invalid threshold for {sp}"}, 400
-                        if not math.isfinite(num) or num <= 0:
-                            return {"error": f"Threshold for {sp} must be > 0"}, 400
-                        known[sp] = num
-            if isinstance(a.get("map_actions"), dict):
-                known_act = current["alerts"]["map_actions"]
-                for act in ("show_banner", "flash_border", "jump_to_peak", "play_sound"):
-                    if act in a["map_actions"]:
-                        if not isinstance(a["map_actions"][act], bool):
-                            return {"error": f"alerts.map_actions.{act} must be a boolean"}, 400
-                        known_act[act] = a["map_actions"][act]
+                            return {"error": "Invalid cache_bbox coordinates"}, 400
+                        if not math.isfinite(coord_val):
+                            return {"error": "Invalid cache_bbox coordinates"}, 400
+                        parsed_bbox[coord_key] = coord_val
+                    if not (
+                        -85.0511 <= parsed_bbox["lat_min"] <= parsed_bbox["lat_max"] <= 85.0511
+                        and -180.0 <= parsed_bbox["lon_min"] <= parsed_bbox["lon_max"] <= 180.0
+                    ):
+                        return {"error": "Invalid cache_bbox coordinates"}, 400
+                    current["map"]["cache_bbox"] = parsed_bbox
+                if isinstance(m.get("cache_zooms"), list):
+                    zooms_set = set()
+                    for z in m["cache_zooms"]:
+                        if isinstance(z, bool):
+                            return {"error": "Invalid cache_zooms"}, 400
+                        try:
+                            zi = int(z)
+                        except (TypeError, ValueError):
+                            return {"error": "Invalid cache_zooms"}, 400
+                        if isinstance(z, float) and (not math.isfinite(z) or z != zi):
+                            return {"error": "Invalid cache_zooms"}, 400
+                        if 1 <= zi <= 19:
+                            zooms_set.add(zi)
+                    current["map"]["cache_zooms"] = sorted(zooms_set)
+                if "tile_source_url" in m:
+                    t_url = (m.get("tile_source_url") or "").strip() if isinstance(m.get("tile_source_url"), str) else ""
+                    if not _is_valid_tile_source_url(t_url):
+                        return {"error": "Tile source URL must start with http:// or https:// and include {z}, {x}, {y}"}, 400
+                    current["map"]["tile_source_url"] = t_url
 
-        save_settings(current)
+            if "alerts" in payload and payload["alerts"] is not None:
+                if not isinstance(payload["alerts"], dict):
+                    return {"error": "Invalid alerts settings"}, 400
+                a = payload["alerts"]
+                if "enabled" in a:
+                    if not isinstance(a["enabled"], bool):
+                        return {"error": "alerts.enabled must be a boolean"}, 400
+                    current["alerts"]["enabled"] = a["enabled"]
+                if "trigger_mode" in a:
+                    if not isinstance(a["trigger_mode"], str) or a["trigger_mode"] not in ("count", "duration"):
+                        return {"error": "alerts.trigger_mode must be 'count' or 'duration'"}, 400
+                    current["alerts"]["trigger_mode"] = a["trigger_mode"]
+                if "consecutive_count" in a:
+                    raw_cnt = a["consecutive_count"]
+                    if isinstance(raw_cnt, bool):
+                        return {"error": "alerts.consecutive_count must be an integer"}, 400
+                    try:
+                        cnt = int(raw_cnt)
+                    except (TypeError, ValueError):
+                        return {"error": "alerts.consecutive_count must be an integer"}, 400
+                    if isinstance(raw_cnt, float) and (not math.isfinite(raw_cnt) or raw_cnt != cnt):
+                        return {"error": "alerts.consecutive_count must be an integer"}, 400
+                    if not (1 <= cnt <= 100):
+                        return {"error": "alerts.consecutive_count must be between 1 and 100"}, 400
+                    current["alerts"]["consecutive_count"] = cnt
+                if "duration_seconds" in a:
+                    raw_dur = a["duration_seconds"]
+                    if isinstance(raw_dur, bool):
+                        return {"error": "alerts.duration_seconds must be an integer"}, 400
+                    try:
+                        dur = int(raw_dur)
+                    except (TypeError, ValueError):
+                        return {"error": "alerts.duration_seconds must be an integer"}, 400
+                    if isinstance(raw_dur, float) and (not math.isfinite(raw_dur) or raw_dur != dur):
+                        return {"error": "alerts.duration_seconds must be an integer"}, 400
+                    if not (1 <= dur <= 3600):
+                        return {"error": "alerts.duration_seconds must be between 1 and 3600"}, 400
+                    current["alerts"]["duration_seconds"] = dur
+                if isinstance(a.get("species_enabled"), dict):
+                    known_en = current["alerts"]["species_enabled"]
+                    for sp, en in a["species_enabled"].items():
+                        if sp in known_en:
+                            if not isinstance(en, bool):
+                                return {"error": f"alerts.species_enabled.{sp} must be a boolean"}, 400
+                            known_en[sp] = en
+                if isinstance(a.get("thresholds"), dict):
+                    known = current["alerts"]["thresholds"]
+                    for sp, val in a["thresholds"].items():
+                        if sp not in known:
+                            continue
+                        if val is None or val == "":
+                            known[sp] = None
+                        elif isinstance(val, bool):
+                            return {"error": f"Invalid threshold for {sp}"}, 400
+                        else:
+                            try:
+                                num = float(val)
+                            except (TypeError, ValueError):
+                                return {"error": f"Invalid threshold for {sp}"}, 400
+                            if not math.isfinite(num) or num <= 0:
+                                return {"error": f"Threshold for {sp} must be > 0"}, 400
+                            known[sp] = num
+                if isinstance(a.get("map_actions"), dict):
+                    known_act = current["alerts"]["map_actions"]
+                    for act in ("show_banner", "flash_border", "jump_to_peak", "play_sound"):
+                        if act in a["map_actions"]:
+                            if not isinstance(a["map_actions"][act], bool):
+                                return {"error": f"alerts.map_actions.{act} must be a boolean"}, 400
+                            known_act[act] = a["map_actions"][act]
+
+            save_settings(current)
         _notify_live_update(bump_settings=True)
         return jsonify({"status": "saved", "settings": public_settings(current)})
 
@@ -1289,6 +1646,9 @@ def create_app() -> Flask:
 
     @app.post('/api/map-tiles/cache')
     def api_map_tiles_cache():
+        denied = _require_admin_pin()
+        if denied is not None:
+            return denied
         import hashlib as _hashlib
         import time as _time
         import requests as _requests
@@ -1307,17 +1667,29 @@ def create_app() -> Flask:
         tile_source_url = (m.get("tile_source_url") or load_settings()["map"].get("tile_source_url") or "").strip()
         if not _is_valid_tile_source_url(tile_source_url):
             return {"error": "Tile source URL must start with http:// or https:// and include {z}, {x}, {y}"}, 400
-        layers = [l for l in m.get("cached_layers", []) if l in ("Local", "LocalG")]
+        layers = [l for l in m.get("cached_layers", []) if isinstance(l, str) and l in ("Local", "LocalG")]
         if not layers:
             return {"error": "Select at least one offline layer to cache"}, 400
         try:
-            bbox = {
-                "lat_min": float(m["cache_bbox"]["lat_min"]),
-                "lat_max": float(m["cache_bbox"]["lat_max"]),
-                "lon_min": float(m["cache_bbox"]["lon_min"]),
-                "lon_max": float(m["cache_bbox"]["lon_max"]),
-            }
-            zooms = sorted({int(z) for z in m.get("cache_zooms", []) if 1 <= int(z) <= 19})
+            raw_bbox = m["cache_bbox"]
+            if not isinstance(raw_bbox, dict):
+                return {"error": "Invalid bounding box or zoom levels"}, 400
+            bbox = {}
+            for k in ("lat_min", "lat_max", "lon_min", "lon_max"):
+                if isinstance(raw_bbox[k], bool):
+                    return {"error": "Invalid bounding box or zoom levels"}, 400
+                bbox[k] = float(raw_bbox[k])
+            raw_zooms = m.get("cache_zooms", [])
+            if not isinstance(raw_zooms, list):
+                return {"error": "Invalid bounding box or zoom levels"}, 400
+            zooms = []
+            for z in raw_zooms:
+                if isinstance(z, bool):
+                    return {"error": "Invalid bounding box or zoom levels"}, 400
+                zi = int(z)
+                if 1 <= zi <= 19:
+                    zooms.append(zi)
+            zooms = sorted(set(zooms))
         except (KeyError, TypeError, ValueError):
             return {"error": "Invalid bounding box or zoom levels"}, 400
         if not (
@@ -1449,12 +1821,18 @@ def create_app() -> Flask:
 
     @app.post('/api/map-tiles/cache/cancel')
     def api_map_tiles_cache_cancel():
+        denied = _require_admin_pin()
+        if denied is not None:
+            return denied
         with tile_cache_lock:
             tile_cache_state["cancel"] = True
             return jsonify({"status": "cancelling"})
 
     @app.post('/api/map-tiles/clear')
     def api_map_tiles_clear():
+        denied = _require_admin_pin()
+        if denied is not None:
+            return denied
         import shutil
 
         with tile_cache_lock:
@@ -1743,7 +2121,7 @@ def create_app() -> Flask:
 
         return jsonify(get_average_wind_speed_and_direction(start, end, station))
 
-    @app.route('/campaign/delete/<int:campaign_id>')
+    @app.post('/campaign/delete/<int:campaign_id>')
     def campaign_delete(campaign_id: int):
         db.session.execute((db.delete(Campaign).where(Campaign.id == campaign_id)))
         db.session.commit()
@@ -1751,13 +2129,13 @@ def create_app() -> Flask:
 
         return redirect('/campaign')
 
-    @app.route('/enable-measurements/<int:enable>')
+    @app.post('/enable-measurements/<int:enable>')
     def enable_measurements(enable: int):
-        if enable == 0:
-            app.config["ACCEPT_MEASUREMENT_DATA"] = False
-        else:
-            app.config["ACCEPT_MEASUREMENT_DATA"] = True
-        _notify_live_update(bump_campaigns=True)
+        with live_cache_cond:
+            app.config["ACCEPT_MEASUREMENT_DATA"] = (enable != 0)
+            live_cache_version[0] += 1
+            state_versions["campaigns"] += 1
+            live_cache_cond.notify_all()
         return redirect('/campaign')
 
     @app.route('/stats')

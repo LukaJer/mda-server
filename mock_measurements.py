@@ -14,7 +14,9 @@ def start_mock_campaign(server_url: str, name: str, author: str, description: Op
     """Enable measurement ingestion and start a named campaign on the server."""
     base = server_url.rstrip("/")
     try:
-        requests.get(f"{base}/enable-measurements/1", timeout=5.0)
+        r_enable = requests.post(f"{base}/enable-measurements/1", allow_redirects=False, timeout=5.0)
+        if r_enable.status_code not in (200, 302):
+            print(f"Warning: POST /enable-measurements/1 returned HTTP {r_enable.status_code}")
         payload = {"name": name, "author": author}
         if description:
             payload["description"] = description
@@ -57,19 +59,22 @@ def main():
     args = parse_args()
     MeasurementMock.SERVER_URL = args.server.rstrip("/")
 
-    if args.campaign:
-        start_mock_campaign(MeasurementMock.SERVER_URL, args.campaign, args.author, args.description)
-
     cfg = load_devices_config()
     mocks = []
 
     if cfg.get("GPS", {}).get("enabled", True):
         mocks.append(LocationMeasurementMock(track_name=args.track))
+    elif args.track:
+        # Validate --track before starting a campaign even when GPS is disabled.
+        LocationMeasurementMock(track_name=args.track)
     if cfg.get("Wind", {}).get("enabled", True):
         mocks.append(WindMeasurementMock())
     if any(cfg.get(k, {}).get("enabled", False) for k in ("AC32e", "O342e", "CO12e", "Grimm11D", "Picarro")):
         mocks.append(GasMeasurementMock())
     mocks.append(LogMock())
+
+    if args.campaign:
+        start_mock_campaign(MeasurementMock.SERVER_URL, args.campaign, args.author, args.description)
 
     try:
         for m in mocks:

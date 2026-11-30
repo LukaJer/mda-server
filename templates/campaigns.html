@@ -210,9 +210,10 @@
             left: 50%;
             transform: translateX(-50%);
             z-index: 1000;
+            width: max-content;
             max-width: calc(100vw - 24px);
             padding: 10px 18px;
-            border-radius: 999px;
+            border-radius: 14px;
             border: 2px solid #ffffff;
             background: #dc2626;
             color: #ffffff;
@@ -374,7 +375,7 @@
             color: var(--muted);
             margin-bottom: 4px;
         }
-        input[type="text"], input[type="datetime-local"] {
+        input[type="text"], input[type="datetime-local"], input[type="password"], input[type="number"] {
             width: 100%;
             padding: 9px 11px;
             border-radius: 8px;
@@ -382,6 +383,9 @@
             background: var(--bg);
             color: var(--text);
             font-size: 0.9rem;
+        }
+        #wrap-alerts-count input, #wrap-alerts-duration input {
+            background: var(--surface);
         }
         .btn {
             display: inline-flex;
@@ -391,6 +395,7 @@
             padding: 9px 15px;
             border-radius: 8px;
             border: 1px solid transparent;
+            font-family: inherit;
             font-size: 0.88rem;
             font-weight: 600;
             cursor: pointer;
@@ -807,8 +812,9 @@
             </div>
         </header>
 
-        <div id="tab-dashboard" class="tab-panel active">
         <div id="live-alert-banner" role="alert"></div>
+
+        <div id="tab-dashboard" class="tab-panel active">
 
         <!-- Active Campaign Banner (if any campaign has no end time) -->
         <div id="active-campaigns-container">
@@ -828,9 +834,13 @@
             <div class="actions-cell">
                 <a class="btn btn-primary" href="/map/{{ ac.id }}">Open Live Map</a>
                 {% if enable_measurements %}
-                    <a class="btn btn-ghost" href="/enable-measurements/0">Pause Recording</a>
+                    <form action="/enable-measurements/0" method="post" style="margin:0;">
+                        <button type="submit" class="btn btn-ghost">Pause Recording</button>
+                    </form>
                 {% else %}
-                    <a class="btn btn-success" href="/enable-measurements/1">Resume Recording</a>
+                    <form action="/enable-measurements/1" method="post" style="margin:0;">
+                        <button type="submit" class="btn btn-success">Resume Recording</button>
+                    </form>
                 {% endif %}
                 <a class="btn btn-ghost" href="/campaign/{{ ac.id }}/download?format=json">JSON</a>
                 <a class="btn btn-ghost" href="/campaign/{{ ac.id }}/download?format=csv">CSV</a>
@@ -958,7 +968,9 @@
                                     </form>
                                     {% endif %}
                                     <a class="btn btn-ghost btn-sm" href="/campaign/edit/{{ campaign.id }}">Edit</a>
-                                    <a class="btn btn-danger btn-sm" href="/campaign/delete/{{ campaign.id }}" onclick="return confirm('Delete this campaign?');">Delete</a>
+                                    <form action="/campaign/delete/{{ campaign.id }}" method="post" style="margin:0;" onsubmit="return confirm('Delete this campaign?');">
+                                        <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                                    </form>
                                 </div>
                             </td>
                         </tr>
@@ -979,7 +991,7 @@
                 <form class="pin-unlock-form" style="display:flex;flex-direction:column;gap:10px;align-items:center;">
                     <input type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="one-time-code" class="pin-unlock-input" placeholder="&bull;&bull;&bull;&bull;" required style="max-width:160px;text-align:center;font-size:1.5rem;letter-spacing:0.35em;font-weight:700;">
                     <button type="submit" class="btn btn-primary" style="min-width:160px;">Unlock</button>
-                    <div class="subtitle pin-unlock-err" style="color:var(--danger);min-height:1.2em;"></div>
+                    <div class="subtitle pin-unlock-err" style="color:var(--red);min-height:1.2em;"></div>
                 </form>
             </div>
             <div id="diag-protected" style="display:none;">
@@ -1021,7 +1033,7 @@
                 <form class="pin-unlock-form" style="display:flex;flex-direction:column;gap:10px;align-items:center;">
                     <input type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="one-time-code" class="pin-unlock-input" placeholder="&bull;&bull;&bull;&bull;" required style="max-width:160px;text-align:center;font-size:1.5rem;letter-spacing:0.35em;font-weight:700;">
                     <button type="submit" class="btn btn-primary" style="min-width:160px;">Unlock</button>
-                    <div class="subtitle pin-unlock-err" style="color:var(--danger);min-height:1.2em;"></div>
+                    <div class="subtitle pin-unlock-err" style="color:var(--red);min-height:1.2em;"></div>
                 </form>
             </div>
             <div id="settings-protected" style="display:none;">
@@ -1175,12 +1187,16 @@
                 <form id="pin-settings-form" class="settings-stack">
                     <div class="form-row">
                         <div>
+                            <label for="set-current-pin">Current PIN</label>
+                            <input type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" id="set-current-pin" placeholder="&bull;&bull;&bull;&bull;" autocomplete="off" required>
+                        </div>
+                        <div>
                             <label for="set-new-pin">New 4-Digit PIN</label>
-                            <input type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" id="set-new-pin" placeholder="&bull;&bull;&bull;&bull;" required>
+                            <input type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" id="set-new-pin" placeholder="&bull;&bull;&bull;&bull;" autocomplete="off" required>
                         </div>
                         <div>
                             <label for="set-confirm-pin">Confirm PIN</label>
-                            <input type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" id="set-confirm-pin" placeholder="&bull;&bull;&bull;&bull;" required>
+                            <input type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" id="set-confirm-pin" placeholder="&bull;&bull;&bull;&bull;" autocomplete="off" required>
                         </div>
                         <div class="actions-cell">
                             <button type="submit" class="btn btn-primary">Update PIN</button>
@@ -1243,6 +1259,9 @@
             if (desc === 'OK') {
                 if (hasLiveData) return { text: 'OK', dotClass: 'live', lineClass: 'ok', active: true, showData: true };
                 if (hasStaleData) return { text: 'Waiting for new data...', dotClass: 'stale', lineClass: 'warn', active: true, showData: true };
+                if (hasRecentLog && (dataAgeSeconds === null || dataAgeSeconds === undefined)) {
+                    return { text: 'Waiting for new data...', dotClass: 'stale', lineClass: 'warn', active: true, showData: false };
+                }
                 return { text: 'Disconnected', dotClass: 'offline', lineClass: 'err', active: false, showData: false };
             }
             return { text: desc, dotClass: 'stale', lineClass: 'warn', active: true, showData: hasRecentData };
@@ -1392,21 +1411,60 @@
         const alertStreaks = {};
         const alertStartTimes = {};
         const lastAlertDt = {};
+        const alertLastReadingMs = {};
         let ACTIVE_ALERTS = {{ (settings.alerts if settings is defined and settings.alerts is defined else {'enabled': False, 'trigger_mode': 'count', 'consecutive_count': 3, 'duration_seconds': 10, 'species_enabled': {}, 'thresholds': {}}) | tojson }};
 
-        let knownCampaignsVersion = null;
-        let knownSettingsVersion = null;
+        let knownCampaignsVersion = {{ campaigns_version | default(0) | tojson }};
+        let knownSettingsVersion = {{ settings_version | default(0) | tojson }};
         let campaignSyncInFlight = false;
-        let liveAlertSnoozed = false;
+        let campaignSyncPending = false;
+        const snoozedAlertSpecies = new Set();
+        let currentVisibleAlertSpecies = [];
+        let mapSettingsDirty = false;
+        let alertSettingsDirty = false;
+        let mbtilesLoaded = false;
+
+        function stableStringify(val) {
+            if (val === null || typeof val !== 'object') return JSON.stringify(val);
+            if (Array.isArray(val)) return '[' + val.map(stableStringify).join(',') + ']';
+            return '{' + Object.keys(val).sort().map(k => JSON.stringify(k) + ':' + stableStringify(val[k])).join(',') + '}';
+        }
+
+        function resetAlertState() {
+            for (const k of Object.keys(alertStreaks)) delete alertStreaks[k];
+            for (const k of Object.keys(alertStartTimes)) delete alertStartTimes[k];
+            for (const k of Object.keys(lastAlertDt)) delete lastAlertDt[k];
+            for (const k of Object.keys(alertLastReadingMs)) delete alertLastReadingMs[k];
+            snoozedAlertSpecies.clear();
+            currentVisibleAlertSpecies = [];
+            document.querySelectorAll('.channel-item.alert-exceeded').forEach(el => el.classList.remove('alert-exceeded'));
+            document.querySelectorAll('.instrument-card.alert-active').forEach(el => el.classList.remove('alert-active'));
+            const banner = document.getElementById('live-alert-banner');
+            if (banner) banner.style.display = 'none';
+        }
+
+        function setActiveAlerts(nextAlerts) {
+            const normalized = nextAlerts || {};
+            const changed = stableStringify(ACTIVE_ALERTS) !== stableStringify(normalized);
+            ACTIVE_ALERTS = normalized;
+            if (changed) {
+                resetAlertState();
+            }
+        }
 
         document.getElementById('live-alert-banner')?.addEventListener('click', () => {
-            liveAlertSnoozed = true;
+            for (const sp of currentVisibleAlertSpecies) {
+                snoozedAlertSpecies.add(sp);
+            }
             const el = document.getElementById('live-alert-banner');
             if (el) el.style.display = 'none';
         });
 
         async function refreshCampaignSections() {
-            if (campaignSyncInFlight) return;
+            if (campaignSyncInFlight) {
+                campaignSyncPending = true;
+                return;
+            }
             campaignSyncInFlight = true;
             try {
                 const resp = await fetch('/campaign');
@@ -1420,19 +1478,30 @@
                 }
                 const newList = doc.getElementById('campaigns-list-section');
                 const curList = document.getElementById('campaigns-list-section');
-                if (newList && curList && !curList.querySelector('details[open]')) {
+                if (newList && curList) {
                     curList.innerHTML = newList.innerHTML;
                 }
             } catch (e) {} finally {
                 campaignSyncInFlight = false;
+                if (campaignSyncPending) {
+                    campaignSyncPending = false;
+                    refreshCampaignSections();
+                }
             }
         }
 
         async function refreshSharedSettings() {
             try {
-                const resp = await fetch('/api/settings');
-                if (resp.ok) {
-                    populateSettingsForm(await resp.json());
+                const needMaps = adminUnlocked && !mapSettingsDirty;
+                const [sResp, mResp] = await Promise.all([
+                    fetch('/api/settings'),
+                    needMaps ? fetch('/api/offline-maps') : Promise.resolve(null),
+                ]);
+                if (sResp.ok) {
+                    populateSettingsForm(await sResp.json());
+                }
+                if (mResp && mResp.ok && !mapSettingsDirty) {
+                    renderMbtilesList(await mResp.json());
                 }
             } catch (e) {}
         }
@@ -1476,6 +1545,7 @@
                     notReady.push({ sensor: inst.sensor, status: text });
                 }
                 let cardAlert = false;
+                const gapLimitMs = Math.max((SENSOR_THRESHOLDS[inst.sensor]?.intervalMs || 1000) * 3, 5000);
                 for (const sp of inst.species) {
                     const entry = showData ? gas[sp] : null;
                     const chanEl = document.getElementById(`chan-${sp}`);
@@ -1487,13 +1557,20 @@
                         if (alertsEnabled && spOn && typeof limit === 'number' && limit > 0 && Number.isFinite(entry.concentration)) {
                             const dtKey = entry.datetime || '';
                             const parsedMs = dtKey ? Date.parse(dtKey) : NaN;
-                            const readingMs = Number.isFinite(parsedMs) ? parsedMs : Date.now();
                             if (lastAlertDt[sp] !== dtKey) {
                                 lastAlertDt[sp] = dtKey;
+                                const prevMs = alertLastReadingMs[sp];
+                                if (Number.isFinite(parsedMs) && Number.isFinite(prevMs) && ((parsedMs - prevMs) > gapLimitMs || parsedMs < prevMs)) {
+                                    alertStreaks[sp] = 0;
+                                    alertStartTimes[sp] = null;
+                                }
+                                if (Number.isFinite(parsedMs)) {
+                                    alertLastReadingMs[sp] = parsedMs;
+                                }
                                 if (entry.concentration >= limit) {
                                     alertStreaks[sp] = (alertStreaks[sp] || 0) + 1;
-                                    if (!alertStartTimes[sp]) {
-                                        alertStartTimes[sp] = readingMs;
+                                    if (Number.isFinite(parsedMs) && (alertStartTimes[sp] === null || alertStartTimes[sp] === undefined)) {
+                                        alertStartTimes[sp] = parsedMs;
                                     }
                                 } else {
                                     alertStreaks[sp] = 0;
@@ -1501,16 +1578,21 @@
                                 }
                             }
                             const isAlert = triggerMode === 'duration'
-                                ? (alertStartTimes[sp] !== null && alertStartTimes[sp] !== undefined && (readingMs - alertStartTimes[sp]) >= neededDurationMs)
+                                ? (Number.isFinite(parsedMs) && alertStartTimes[sp] !== null && alertStartTimes[sp] !== undefined && (parsedMs - alertStartTimes[sp]) >= neededDurationMs)
                                 : ((alertStreaks[sp] || 0) >= neededCount);
                             if (chanEl) chanEl.classList.toggle('alert-exceeded', isAlert);
                             if (isAlert) {
                                 cardAlert = true;
-                                activeAlerts.push(`${sp}: ${formatVal(entry.concentration)} ${entry.unit || ''} (limit ${limit})`);
+                                activeAlerts.push({
+                                    species: sp,
+                                    text: `${sp}: ${formatVal(entry.concentration)} ${entry.unit || ''} (limit ${limit})`,
+                                });
                             }
                         } else {
                             alertStreaks[sp] = 0;
                             alertStartTimes[sp] = null;
+                            delete lastAlertDt[sp];
+                            delete alertLastReadingMs[sp];
                             if (chanEl) chanEl.classList.remove('alert-exceeded');
                         }
                     } else {
@@ -1518,6 +1600,8 @@
                         setText(`unit-${sp}`, '');
                         alertStreaks[sp] = 0;
                         alertStartTimes[sp] = null;
+                        delete lastAlertDt[sp];
+                        delete alertLastReadingMs[sp];
                         if (chanEl) chanEl.classList.remove('alert-exceeded');
                     }
                 }
@@ -1528,13 +1612,19 @@
                 }
             }
 
+            const activeSpeciesSet = new Set(activeAlerts.map(a => a.species));
+            for (const sp of [...snoozedAlertSpecies]) {
+                if (!activeSpeciesSet.has(sp)) {
+                    snoozedAlertSpecies.delete(sp);
+                }
+            }
+            const visibleAlerts = activeAlerts.filter(a => !snoozedAlertSpecies.has(a.species));
+            currentVisibleAlertSpecies = visibleAlerts.map(a => a.species);
+
             const liveAlertBanner = document.getElementById('live-alert-banner');
             if (liveAlertBanner) {
-                if (activeAlerts.length === 0) {
-                    liveAlertSnoozed = false;
-                }
-                if (activeAlerts.length > 0 && !liveAlertSnoozed) {
-                    liveAlertBanner.textContent = `\u26A0 HIGH CONCENTRATION ALERT: ${activeAlerts.join(' \u00b7 ')} \u00d7`;
+                if (visibleAlerts.length > 0) {
+                    liveAlertBanner.textContent = `\u26A0 HIGH CONCENTRATION ALERT: ${visibleAlerts.map(a => a.text).join(' \u00b7 ')} \u00d7`;
                     liveAlertBanner.style.display = 'block';
                 } else {
                     liveAlertBanner.style.display = 'none';
@@ -1559,7 +1649,7 @@
             }
             const noGpsWarn = document.getElementById('no-gps-warning');
             if (noGpsWarn) {
-                noGpsWarn.style.display = gpsHasLiveFix ? 'none' : 'inline-block';
+                noGpsWarn.style.display = (GPS_ENABLED && !gpsHasLiveFix) ? 'inline-block' : 'none';
             }
 
             if (WIND_ENABLED) {
@@ -1664,7 +1754,7 @@
 
         document.getElementById('start-campaign-form')?.addEventListener('submit', (e) => {
             const warnings = [];
-            if (!gpsHasLiveFix) {
+            if (GPS_ENABLED && !gpsHasLiveFix) {
                 warnings.push('No live GPS fix — measurements will use local system time and will not have GPS coordinates until a fix is acquired.');
             }
             if (instrumentIssues.length > 0) {
@@ -1742,6 +1832,7 @@
         // Tabs & Diagnostics polling
         let activeTab = 'dashboard';
         let diagTimer = null;
+        let lastDiagSensorsKey = null;
 
         function classifyLogMsg(desc) {
             const lower = (desc || '').toLowerCase();
@@ -1775,6 +1866,20 @@
             if (dp) dp.style.display = adminUnlocked ? 'block' : 'none';
             if (sg) sg.style.display = adminUnlocked ? 'none' : 'block';
             if (sp) sp.style.display = adminUnlocked ? 'block' : 'none';
+            document.querySelectorAll('.pin-unlock-err').forEach(el => { el.textContent = ''; });
+            document.querySelectorAll('.pin-unlock-input').forEach(el => { el.value = ''; });
+            ['set-current-pin', 'set-new-pin', 'set-confirm-pin'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.value = '';
+            });
+            ['settings-save-status', 'alerts-save-status', 'pin-save-status'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = '';
+            });
+            if (!adminUnlocked) {
+                mapSettingsDirty = false;
+                alertSettingsDirty = false;
+            }
         }
         syncAdminLockUI();
 
@@ -1791,14 +1896,14 @@
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ pin }),
                     });
-                    const data = await resp.json();
+                    let data = {};
+                    try { data = await resp.json(); } catch (_) {}
                     if (!resp.ok || !data.unlocked) {
                         if (errEl) errEl.textContent = data.error || 'Incorrect PIN';
                         if (inp) { inp.value = ''; inp.focus(); }
                         return;
                     }
                     adminUnlocked = true;
-                    document.querySelectorAll('.pin-unlock-input').forEach(el => { el.value = ''; });
                     syncAdminLockUI();
                     if (activeTab === 'diagnostics') {
                         clearTimeout(diagTimer);
@@ -1822,14 +1927,22 @@
         document.getElementById('pin-settings-form')?.addEventListener('submit', async (e) => {
             e.preventDefault();
             const statusEl = document.getElementById('pin-save-status');
+            const curPin = (document.getElementById('set-current-pin')?.value || '').trim();
             const p1 = (document.getElementById('set-new-pin')?.value || '').trim();
             const p2 = (document.getElementById('set-confirm-pin')?.value || '').trim();
+            if (!/^\d{4}$/.test(curPin)) {
+                statusEl.textContent = 'Current PIN must be 4 digits';
+                document.getElementById('set-current-pin')?.focus();
+                return;
+            }
             if (!/^\d{4}$/.test(p1)) {
-                statusEl.textContent = 'PIN must be 4 digits';
+                statusEl.textContent = 'New PIN must be 4 digits';
+                document.getElementById('set-new-pin')?.focus();
                 return;
             }
             if (p1 !== p2) {
                 statusEl.textContent = 'PINs do not match';
+                document.getElementById('set-confirm-pin')?.focus();
                 return;
             }
             statusEl.textContent = 'Saving...';
@@ -1837,18 +1950,25 @@
                 const resp = await fetch('/api/auth/pin', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ pin: p1 }),
+                    body: JSON.stringify({ current_pin: curPin, pin: p1 }),
                 });
                 if (resp.status === 401) {
                     adminUnlocked = false;
+                    clearTimeout(diagTimer);
                     syncAdminLockUI();
                     return;
                 }
-                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                let res = {};
+                try { res = await resp.json(); } catch (_) {}
+                if (!resp.ok) {
+                    statusEl.textContent = res.error || `Failed to update PIN (HTTP ${resp.status})`;
+                    return;
+                }
+                document.getElementById('set-current-pin').value = '';
                 document.getElementById('set-new-pin').value = '';
                 document.getElementById('set-confirm-pin').value = '';
                 statusEl.textContent = 'PIN updated!';
-                setTimeout(() => { statusEl.textContent = ''; }, 3000);
+                setTimeout(() => { if (statusEl.textContent === 'PIN updated!') statusEl.textContent = ''; }, 3000);
             } catch (err) {
                 statusEl.textContent = 'Failed to update PIN';
             }
@@ -1865,18 +1985,25 @@
                 const resp = await fetch(`/api/logs?${params.toString()}`);
                 if (resp.status === 401) {
                     adminUnlocked = false;
+                    clearTimeout(diagTimer);
                     syncAdminLockUI();
                     return;
                 }
                 if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
                 const data = await resp.json();
+                if (!adminUnlocked || activeTab !== 'diagnostics') return;
 
-                const sel = document.getElementById('diag-sensor');
-                const current = sel.value;
-                const opts = ['<option value="">All sources</option>']
-                    .concat((data.sensors || []).map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`));
-                sel.innerHTML = opts.join('');
-                if ([...sel.options].some(o => o.value === current)) sel.value = current;
+                const sensors = data.sensors || [];
+                const sensorsKey = JSON.stringify(sensors);
+                if (sensorsKey !== lastDiagSensorsKey) {
+                    lastDiagSensorsKey = sensorsKey;
+                    const sel = document.getElementById('diag-sensor');
+                    const current = sel.value;
+                    const opts = ['<option value="">All sources</option>']
+                        .concat(sensors.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`));
+                    sel.innerHTML = opts.join('');
+                    if ([...sel.options].some(o => o.value === current)) sel.value = current;
+                }
 
                 document.getElementById('diag-meta').textContent =
                     data.db_size_mb !== null ? `DB: ${data.db_size_mb} MB` : '';
@@ -1900,7 +2027,7 @@
                 document.getElementById('diag-terminal').textContent = '[error] failed to fetch /api/logs';
             } finally {
                 clearTimeout(diagTimer);
-                if (!document.hidden && activeTab === 'diagnostics') {
+                if (adminUnlocked && !document.hidden && activeTab === 'diagnostics') {
                     diagTimer = setTimeout(pollDiagnostics, 3000);
                 }
             }
@@ -1961,15 +2088,17 @@
         }
         document.getElementById('set-alerts-trigger-mode')?.addEventListener('change', syncTriggerModeUI);
 
-        function populateSettingsForm(cfg) {
+        function populateMapSettingsForm(cfg) {
             const m = (cfg && cfg.map) ? cfg.map : {};
-            document.getElementById('set-default-layer').value = m.default_layer || 'OSM';
+            const layerEl = document.getElementById('set-default-layer');
+            if (layerEl) layerEl.value = m.default_layer || 'OSM';
             const palEl = document.getElementById('set-color-palette');
             if (palEl) palEl.value = m.color_palette || 'default';
             updatePalettePreview();
+        }
 
+        function populateAlertSettingsForm(cfg) {
             const a = (cfg && cfg.alerts) ? cfg.alerts : {};
-            ACTIVE_ALERTS = a;
             const enEl = document.getElementById('set-alerts-enabled');
             if (enEl) enEl.checked = a.enabled !== false;
             const modeEl = document.getElementById('set-alerts-trigger-mode');
@@ -1998,7 +2127,7 @@
                     const safeSp = escapeHtml(sp);
                     const unit = escapeHtml(SPECIES_UNITS[sp]);
                     const val = (thresholds[sp] !== null && thresholds[sp] !== undefined) ? thresholds[sp] : '';
-                    const isOn = spEnabled[sp] !== false && val !== '';
+                    const isOn = spEnabled[sp] !== false;
                     return `
                         <div class="alert-thresh-card ${isOn ? '' : 'disabled'}" id="thresh-card-${safeSp}">
                             <div class="alert-thresh-head">
@@ -2029,9 +2158,22 @@
             }
         }
 
+        function populateSettingsForm(cfg, opts = {}) {
+            const force = opts.force === true;
+            const a = (cfg && cfg.alerts) ? cfg.alerts : {};
+            setActiveAlerts(a);
+            if (force || !mapSettingsDirty) {
+                populateMapSettingsForm(cfg);
+            }
+            if (force || !alertSettingsDirty) {
+                populateAlertSettingsForm(cfg);
+            }
+        }
+
         function renderMbtilesList(data) {
             const listEl = document.getElementById('mbtiles-list');
             if (!listEl) return;
+            mbtilesLoaded = true;
             const maps = data.maps || [];
             const active = data.active_mbtiles || '';
             if (!maps.length) {
@@ -2061,36 +2203,50 @@
 
         async function loadSettingsUI() {
             try {
+                const needMaps = !mapSettingsDirty || !mbtilesLoaded;
                 const [sResp, mResp] = await Promise.all([
                     fetch('/api/settings'),
-                    fetch('/api/offline-maps'),
+                    needMaps ? fetch('/api/offline-maps') : Promise.resolve(null),
                 ]);
                 if (sResp.ok) populateSettingsForm(await sResp.json());
-                if (mResp.ok) renderMbtilesList(await mResp.json());
+                if (mResp && mResp.ok && (!mapSettingsDirty || !mbtilesLoaded)) {
+                    renderMbtilesList(await mResp.json());
+                }
             } catch (e) {}
         }
 
-        populateSettingsForm(INITIAL_SETTINGS);
+        populateSettingsForm(INITIAL_SETTINGS, { force: true });
         document.getElementById('set-color-palette')?.addEventListener('change', updatePalettePreview);
 
+        const mapSettingsFormEl = document.getElementById('map-settings-form');
+        mapSettingsFormEl?.addEventListener('input', () => { mapSettingsDirty = true; });
+        mapSettingsFormEl?.addEventListener('change', () => { mapSettingsDirty = true; });
+
+        const alertSettingsFormEl = document.getElementById('alert-settings-form');
+        alertSettingsFormEl?.addEventListener('input', () => { alertSettingsDirty = true; });
+        alertSettingsFormEl?.addEventListener('change', () => { alertSettingsDirty = true; });
+
         function collectMapSettingsPayload() {
-            const activeMbEl = document.querySelector('.set-active-mbtiles:checked');
-            const mbtilesDescriptions = {};
-            document.querySelectorAll('.set-mbtiles-desc').forEach(inp => {
-                const fn = inp.dataset.filename;
-                if (fn) mbtilesDescriptions[fn] = inp.value.trim();
-            });
-            return {
-                map: {
-                    default_layer: document.getElementById('set-default-layer').value,
-                    color_palette: document.getElementById('set-color-palette')?.value || 'default',
-                    active_mbtiles: activeMbEl ? activeMbEl.value : '',
-                    mbtiles_descriptions: mbtilesDescriptions,
-                }
+            const mapPayload = {
+                default_layer: document.getElementById('set-default-layer').value,
+                color_palette: document.getElementById('set-color-palette')?.value || 'default',
             };
+            if (mbtilesLoaded) {
+                const activeMbEl = document.querySelector('.set-active-mbtiles:checked');
+                if (activeMbEl) {
+                    mapPayload.active_mbtiles = activeMbEl.value;
+                }
+                const mbtilesDescriptions = {};
+                document.querySelectorAll('.set-mbtiles-desc').forEach(inp => {
+                    const fn = inp.dataset.filename;
+                    if (fn) mbtilesDescriptions[fn] = inp.value.trim();
+                });
+                mapPayload.mbtiles_descriptions = mbtilesDescriptions;
+            }
+            return { map: mapPayload };
         }
 
-        document.getElementById('map-settings-form')?.addEventListener('submit', async (e) => {
+        mapSettingsFormEl?.addEventListener('submit', async (e) => {
             e.preventDefault();
             const statusEl = document.getElementById('settings-save-status');
             statusEl.textContent = 'Saving...';
@@ -2101,36 +2257,93 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload),
                 });
-                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                if (resp.status === 401) {
+                    adminUnlocked = false;
+                    clearTimeout(diagTimer);
+                    syncAdminLockUI();
+                    return;
+                }
+                let res = {};
+                try { res = await resp.json(); } catch (_) {}
+                if (!resp.ok) {
+                    statusEl.textContent = res.error || `Failed to save (HTTP ${resp.status})`;
+                    return;
+                }
+                mapSettingsDirty = false;
+                if (res.settings && res.settings.map) {
+                    populateMapSettingsForm(res.settings);
+                }
                 statusEl.textContent = 'Saved!';
-                setTimeout(() => { statusEl.textContent = ''; }, 3000);
+                setTimeout(() => { if (statusEl.textContent === 'Saved!') statusEl.textContent = ''; }, 3000);
             } catch (err) {
                 statusEl.textContent = 'Failed to save';
             }
         });
 
-        document.getElementById('alert-settings-form')?.addEventListener('submit', async (e) => {
+        alertSettingsFormEl?.addEventListener('submit', async (e) => {
             e.preventDefault();
             const statusEl = document.getElementById('alerts-save-status');
-            statusEl.textContent = 'Saving...';
+            const triggerMode = document.getElementById('set-alerts-trigger-mode')?.value === 'duration' ? 'duration' : 'count';
+            const cntEl = document.getElementById('set-alerts-consecutive');
+            const durEl = document.getElementById('set-alerts-duration');
+            const rawCountStr = (cntEl?.value || '').trim();
+            const rawDurStr = (durEl?.value || '').trim();
+            const parsedCount = rawCountStr === '' ? 3 : Number(rawCountStr);
+            const parsedDur = rawDurStr === '' ? 10 : Number(rawDurStr);
+            if (triggerMode === 'count' && (!Number.isInteger(parsedCount) || parsedCount < 1 || parsedCount > 100)) {
+                statusEl.textContent = 'Consecutive readings must be 1\u2013100';
+                cntEl?.focus();
+                return;
+            }
+            if (triggerMode === 'duration' && (!Number.isInteger(parsedDur) || parsedDur < 1 || parsedDur > 3600)) {
+                statusEl.textContent = 'Duration seconds must be 1\u20133600';
+                durEl?.focus();
+                return;
+            }
+            const consecutive_count = (Number.isInteger(parsedCount) && parsedCount >= 1 && parsedCount <= 100) ? parsedCount : 3;
+            const duration_seconds = (Number.isInteger(parsedDur) && parsedDur >= 1 && parsedDur <= 3600) ? parsedDur : 10;
+            if (cntEl && rawCountStr === '') cntEl.value = String(consecutive_count);
+            if (durEl && rawDurStr === '') durEl.value = String(duration_seconds);
+
             const thresholds = {};
             const species_enabled = {};
             document.querySelectorAll('.set-alert-sp-enabled').forEach(cb => {
                 const sp = cb.dataset.species;
                 if (sp) species_enabled[sp] = Boolean(cb.checked);
             });
-            document.querySelectorAll('.set-alert-threshold').forEach(inp => {
+            for (const inp of document.querySelectorAll('.set-alert-threshold')) {
                 const sp = inp.dataset.species;
-                if (!sp) return;
+                if (!sp) continue;
                 const raw = inp.value.trim();
-                thresholds[sp] = raw === '' ? null : Number(raw);
-            });
+                const isEnabled = Boolean(species_enabled[sp]);
+                if (raw === '') {
+                    if (isEnabled) {
+                        statusEl.textContent = `Enter a positive limit for ${sp}`;
+                        inp.focus();
+                        return;
+                    }
+                    thresholds[sp] = null;
+                } else {
+                    const num = Number(raw);
+                    if (!Number.isFinite(num) || num <= 0) {
+                        if (isEnabled) {
+                            statusEl.textContent = `Limit for ${sp} must be > 0`;
+                            inp.focus();
+                            return;
+                        }
+                        thresholds[sp] = null;
+                    } else {
+                        thresholds[sp] = num;
+                    }
+                }
+            }
+            statusEl.textContent = 'Saving...';
             const payload = {
                 alerts: {
                     enabled: Boolean(document.getElementById('set-alerts-enabled')?.checked),
-                    trigger_mode: document.getElementById('set-alerts-trigger-mode')?.value === 'duration' ? 'duration' : 'count',
-                    consecutive_count: Math.max(1, parseInt(document.getElementById('set-alerts-consecutive')?.value || '3', 10)),
-                    duration_seconds: Math.max(1, parseInt(document.getElementById('set-alerts-duration')?.value || '10', 10)),
+                    trigger_mode: triggerMode,
+                    consecutive_count,
+                    duration_seconds,
                     species_enabled,
                     thresholds,
                     map_actions: {
@@ -2147,13 +2360,25 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload),
                 });
-                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-                const data = await resp.json();
+                if (resp.status === 401) {
+                    adminUnlocked = false;
+                    clearTimeout(diagTimer);
+                    syncAdminLockUI();
+                    return;
+                }
+                let data = {};
+                try { data = await resp.json(); } catch (_) {}
+                if (!resp.ok) {
+                    statusEl.textContent = data.error || `Failed to save (HTTP ${resp.status})`;
+                    return;
+                }
+                alertSettingsDirty = false;
                 if (data.settings && data.settings.alerts) {
                     ACTIVE_ALERTS = data.settings.alerts;
+                    resetAlertState();
                 }
                 statusEl.textContent = 'Saved!';
-                setTimeout(() => { statusEl.textContent = ''; }, 3000);
+                setTimeout(() => { if (statusEl.textContent === 'Saved!') statusEl.textContent = ''; }, 3000);
             } catch (err) {
                 statusEl.textContent = 'Failed to save';
             }
@@ -2216,7 +2441,18 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ command: cmd }),
                 });
-                const res = await resp.json();
+                if (resp.status === 401) {
+                    adminUnlocked = false;
+                    clearTimeout(diagTimer);
+                    syncAdminLockUI();
+                    return;
+                }
+                let res = {};
+                try { res = await resp.json(); } catch (_) {}
+                if (!resp.ok) {
+                    appendShell(`<div class="diag-line log-msg-err">${escapeHtml(res.error || `HTTP ${resp.status}`)}</div>`);
+                    return;
+                }
                 if (res.cwd) {
                     const shortCwd = res.cwd.split('/').slice(-2).join('/') || '/';
                     shellCwd.textContent = `${shortCwd}$`;
