@@ -1,11 +1,13 @@
 import bisect
 import csv
 import datetime
+import hmac
 import io
 import json
 import math
 import os
 import re
+import secrets
 import sqlite3
 import subprocess
 import threading
@@ -14,7 +16,7 @@ from configparser import ConfigParser
 from functools import wraps
 from typing import List
 
-from flask import Flask, Response, request, jsonify, render_template, redirect, send_file, stream_with_context
+from flask import Flask, Response, request, jsonify, render_template, redirect, send_file, session, stream_with_context
 import numpy as np
 from sqlalchemy import event
 
@@ -132,6 +134,9 @@ def default_settings() -> dict:
                 "jump_to_peak": False,
                 "play_sound": False,
             },
+        },
+        "security": {
+            "pin": os.environ.get("MDA_ADMIN_PIN", "1234") if re.fullmatch(r"\d{4}", os.environ.get("MDA_ADMIN_PIN", "")) else "1234",
         },
     }
 
@@ -281,9 +286,21 @@ def load_settings() -> dict:
                 for act in ("show_banner", "flash_border", "jump_to_peak", "play_sound"):
                     if isinstance(a["map_actions"].get(act), bool):
                         base["alerts"]["map_actions"][act] = a["map_actions"][act]
+        if isinstance(data, dict) and isinstance(data.get("security"), dict):
+            pin_val = data["security"].get("pin")
+            if isinstance(pin_val, str) and re.fullmatch(r"\d{4}", pin_val):
+                base["security"]["pin"] = pin_val
     except (OSError, json.JSONDecodeError):
         pass
     return base
+
+
+def public_settings(settings: dict) -> dict:
+    """Return settings safe to expose to unauthenticated UI clients (no PIN)."""
+    return {
+        "map": settings.get("map", {}),
+        "alerts": settings.get("alerts", {}),
+    }
 
 
 def save_settings(settings: dict) -> None:
@@ -341,8 +358,31 @@ def _finite_float(val):
     return val if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) else None
 
 
+def _load_or_create_secret_key() -> str:
+    env_key = os.environ.get("MDA_SECRET_KEY")
+    if env_key:
+        return env_key
+    secret_path = os.path.join(os.path.dirname(__file__), "instance", ".flask_secret")
+    try:
+        with open(secret_path, "r", encoding="utf-8") as f:
+            key = f.read().strip()
+        if len(key) >= 32:
+            return key
+    except OSError:
+        pass
+    key = secrets.token_hex(32)
+    try:
+        os.makedirs(os.path.dirname(secret_path), exist_ok=True)
+        with open(secret_path, "w", encoding="utf-8") as f:
+            f.write(key)
+    except OSError:
+        pass
+    return key
+
+
 def create_app() -> Flask:
     app = Flask(__name__)
+    app.secret_key = _load_or_create_secret_key()
     app.config['ACCEPT_MEASUREMENT_DATA'] = True
     app.config["SQLALCHEMY_DATABASE_URI"] = get_db_config()
     db.init_app(app)
@@ -356,13 +396,18 @@ def create_app() -> Flask:
     live_cache_lock = threading.Lock()
     live_cache_cond = threading.Condition(live_cache_lock)
     live_cache_version = [0]
+    state_versions = {"campaigns": 0, "settings": 0}
     startup_max_ids = {"gas": 0, "location": 0, "wind": 0, "log": 0}
-    sse_semaphore = threading.BoundedSemaphore(4)
+    sse_semaphore = threading.BoundedSemaphore(8)
     SSE_MAX_LIFETIME_SECONDS = 90.0
 
-    def _notify_live_update() -> None:
+    def _notify_live_update(bump_campaigns: bool = False, bump_settings: bool = False) -> None:
         with live_cache_cond:
             live_cache_version[0] += 1
+            if bump_campaigns:
+                state_versions["campaigns"] += 1
+            if bump_settings:
+                state_versions["settings"] += 1
             live_cache_cond.notify_all()
 
     def _update_live_cache(measurement_type: str, m) -> None:
@@ -607,7 +652,8 @@ def create_app() -> Flask:
                 campaigns=campaigns,
                 short_campaigns=short_campaigns,
                 devices_config=load_devices_config(),
-                settings=load_settings(),
+                settings=public_settings(load_settings()),
+                admin_unlocked=bool(session.get("admin_unlocked")),
                 now=now,
                 enable_measurements=app.config["ACCEPT_MEASUREMENT_DATA"])
         else:
@@ -643,6 +689,7 @@ def create_app() -> Flask:
                 db.session.add(new_campaign)
                 db.session.commit()
 
+            _notify_live_update(bump_campaigns=True)
             return redirect('/campaign')
 
     @app.post('/campaign/start')
@@ -661,6 +708,7 @@ def create_app() -> Flask:
         )
         db.session.add(new_campaign)
         db.session.commit()
+        _notify_live_update(bump_campaigns=True)
         return redirect('/campaign')
 
     @app.post('/campaign/<int:campaign_id>/stop')
@@ -671,6 +719,7 @@ def create_app() -> Flask:
         if active_campaign and active_campaign.end is None:
             active_campaign.end = datetime.datetime.now().replace(microsecond=0)
             db.session.commit()
+            _notify_live_update(bump_campaigns=True)
         return redirect('/campaign')
 
     def _build_live_payload(include_db: bool = True) -> dict:
@@ -781,9 +830,15 @@ def create_app() -> Flask:
                         "age_seconds": max(0.0, (now - c_log["datetime"]).total_seconds()),
                     }
 
+        with live_cache_lock:
+            camp_ver = state_versions["campaigns"]
+            sett_ver = state_versions["settings"]
+
         return {
             "server_time": now.isoformat(),
             "paused": not app.config.get("ACCEPT_MEASUREMENT_DATA", True),
+            "campaigns_version": camp_ver,
+            "settings_version": sett_ver,
             "gas": gas_data,
             "location": loc_data,
             "wind": wind_data,
@@ -842,8 +897,49 @@ def create_app() -> Flask:
             },
         )
 
+    def _require_admin_pin():
+        if not session.get("admin_unlocked"):
+            return jsonify({"error": "PIN required", "locked": True}), 401
+        return None
+
+    @app.get('/api/auth/status')
+    def api_auth_status():
+        return jsonify({"unlocked": bool(session.get("admin_unlocked"))})
+
+    @app.post('/api/auth/unlock')
+    def api_auth_unlock():
+        payload = request.get_json(silent=True) or {}
+        pin = str(payload.get("pin") or "").strip()
+        expected = load_settings()["security"]["pin"]
+        if re.fullmatch(r"\d{4}", pin) and hmac.compare_digest(pin, expected):
+            session["admin_unlocked"] = True
+            return jsonify({"unlocked": True})
+        return jsonify({"error": "Incorrect 4-digit PIN", "unlocked": False}), 403
+
+    @app.post('/api/auth/lock')
+    def api_auth_lock():
+        session.pop("admin_unlocked", None)
+        return jsonify({"unlocked": False})
+
+    @app.post('/api/auth/pin')
+    def api_auth_change_pin():
+        denied = _require_admin_pin()
+        if denied is not None:
+            return denied
+        payload = request.get_json(silent=True) or {}
+        new_pin = str(payload.get("pin") or "").strip()
+        if not re.fullmatch(r"\d{4}", new_pin):
+            return jsonify({"error": "PIN must be exactly 4 digits"}), 400
+        current = load_settings()
+        current["security"]["pin"] = new_pin
+        save_settings(current)
+        return jsonify({"status": "saved"})
+
     @app.get('/api/logs')
     def api_logs():
+        denied = _require_admin_pin()
+        if denied is not None:
+            return denied
         try:
             limit = min(max(int(request.args.get('limit', 100)), 1), 500)
         except ValueError:
@@ -908,6 +1004,9 @@ def create_app() -> Flask:
 
     @app.post('/api/terminal')
     def api_terminal():
+        denied = _require_admin_pin()
+        if denied is not None:
+            return denied
         if os.environ.get("MDA_ENABLE_TERMINAL") != "1" and request.remote_addr not in ("127.0.0.1", "::1"):
             return {"error": "Terminal access is disabled"}, 403
         payload = request.get_json(silent=True)
@@ -952,10 +1051,13 @@ def create_app() -> Flask:
 
     @app.get('/api/settings')
     def api_get_settings():
-        return jsonify(load_settings())
+        return jsonify(public_settings(load_settings()))
 
     @app.post('/api/settings')
     def api_post_settings():
+        denied = _require_admin_pin()
+        if denied is not None:
+            return denied
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return {"error": "Request must be a JSON object"}, 400
@@ -1070,7 +1172,8 @@ def create_app() -> Flask:
                         known_act[act] = a["map_actions"][act]
 
         save_settings(current)
-        return jsonify({"status": "saved", "settings": current})
+        _notify_live_update(bump_settings=True)
+        return jsonify({"status": "saved", "settings": public_settings(current)})
 
     @app.get('/api/offline-maps')
     def api_offline_maps():
@@ -1644,6 +1747,7 @@ def create_app() -> Flask:
     def campaign_delete(campaign_id: int):
         db.session.execute((db.delete(Campaign).where(Campaign.id == campaign_id)))
         db.session.commit()
+        _notify_live_update(bump_campaigns=True)
 
         return redirect('/campaign')
 
@@ -1653,7 +1757,7 @@ def create_app() -> Flask:
             app.config["ACCEPT_MEASUREMENT_DATA"] = False
         else:
             app.config["ACCEPT_MEASUREMENT_DATA"] = True
-        _notify_live_update()
+        _notify_live_update(bump_campaigns=True)
         return redirect('/campaign')
 
     @app.route('/stats')
