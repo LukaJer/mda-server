@@ -4,7 +4,7 @@ from typing import Optional
 
 import requests
 
-from app import load_devices_config
+from server import load_devices_config
 from tests.mock import LocationMeasurementMock, WindMeasurementMock, GasMeasurementMock
 from tests.mock.log_mock import LogMock
 from tests.mock.measurement_mock import MeasurementMock

@@ -1,7 +1,7 @@
 import time
 from datetime import datetime
 
-from app import load_devices_config
+from server import load_devices_config
 from models.log_model import Log
 from tests.mock.measurement_mock import MeasurementMock
 
