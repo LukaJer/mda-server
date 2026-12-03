@@ -265,6 +265,55 @@ Map Display
                 font-size: 0.85rem;
             }
         }
+        #instrument-alert-popup {
+            display: none;
+            position: fixed;
+            top: 56px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 1200;
+            width: min(500px, calc(100vw - 24px));
+            background: rgba(254, 242, 242, 0.96);
+            border: 1.5px solid #dc2626;
+            border-radius: 10px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+            padding: 10px 14px;
+            color: #7f1d1d;
+            font-family: system-ui, -apple-system, sans-serif;
+            font-size: 0.85rem;
+            backdrop-filter: blur(6px);
+        }
+        #instrument-alert-popup.show {
+            display: block;
+        }
+        .instrument-alert-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            font-weight: 700;
+            margin-bottom: 4px;
+        }
+        #instrument-alert-dismiss {
+            border: 1px solid rgba(185, 28, 28, 0.35);
+            background: #ffffff;
+            color: #991b1b;
+            border-radius: 6px;
+            padding: 2px 8px;
+            font-size: 0.78rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        #instrument-alert-dismiss:hover {
+            background: #fee2e2;
+        }
+        #instrument-alert-list {
+            margin: 0;
+            padding-left: 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
     </style>
 </head>
 <body>
@@ -278,6 +327,13 @@ Map Display
         <span id="track-loading-text">Loading track...</span>
     </div>
     <div id="map-alert-frame" aria-hidden="true"></div>
+    <div id="instrument-alert-popup" role="alert" aria-live="polite">
+        <div class="instrument-alert-head">
+            <span id="instrument-alert-title">&#9888; Instrument Warning</span>
+            <button type="button" id="instrument-alert-dismiss">Dismiss</button>
+        </div>
+        <ul id="instrument-alert-list"></ul>
+    </div>
     {% endif %}
     <div id="map"></div>
     <div id="control-panel">
@@ -324,6 +380,8 @@ Map Display
     var availableSpecies = {{ active_list | tojson }};
     var mapSettings = {{ (map_settings if map_settings is defined else {"default_layer": "OSM"}) | tojson }};
     var alertSettings = {{ (alert_settings if alert_settings is defined else {"enabled": False, "consecutive_count": 3, "thresholds": {}}) | tojson }};
+    var devicesConfig = {{ (devices_config if devices_config is defined else {}) | tojson }};
+    var campaignErrors = {{ (campaign_errors if campaign_errors is defined else []) | tojson }};
 
     (function () {
         const selector = document.getElementById('gas-selector');

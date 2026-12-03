@@ -42,6 +42,18 @@ declare var alertSettings: {
         play_sound?: boolean;
     };
 } | undefined;
+declare var devicesConfig: Record<string, {
+    enabled?: boolean;
+    label?: string;
+    species?: string[];
+    offline_after?: number;
+}> | undefined;
+declare var campaignErrors: Array<{
+    sensor: string;
+    count: number;
+    latest_message: string;
+    last_at: string;
+}> | undefined;
 
 
 type RangeMode =
@@ -660,6 +672,85 @@ async function main() {
             }
         };
 
+        const instrumentPopupEl = document.getElementById('instrument-alert-popup');
+        const instrumentTitleEl = document.getElementById('instrument-alert-title');
+        const instrumentListEl = document.getElementById('instrument-alert-list');
+        const instrumentDismissBtn = document.getElementById('instrument-alert-dismiss');
+        let currentIssueSig = '';
+        let dismissedIssueSig: string | null = null;
+
+        const escapeText = (str: string): string =>
+            str.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] || ch));
+
+        const renderInstrumentPopup = (title: string, items: string[], sig: string) => {
+            if (!instrumentPopupEl || !instrumentListEl) return;
+            currentIssueSig = sig;
+            if (!items.length) {
+                dismissedIssueSig = null;
+                instrumentPopupEl.classList.remove('show');
+                instrumentListEl.innerHTML = '';
+                return;
+            }
+            if (sig === dismissedIssueSig) return;
+            if (instrumentTitleEl) instrumentTitleEl.textContent = title;
+            instrumentListEl.innerHTML = items.map(msg => `<li>${escapeText(msg)}</li>`).join('');
+            instrumentPopupEl.classList.add('show');
+        };
+
+        instrumentDismissBtn?.addEventListener('click', () => {
+            dismissedIssueSig = currentIssueSig;
+            instrumentPopupEl?.classList.remove('show');
+        });
+
+        const processLiveInstrumentIssues = (payload: any) => {
+            if (!payload || typeof devicesConfig !== 'object' || !devicesConfig) return;
+            const logs = (payload.logs && typeof payload.logs === 'object') ? payload.logs : {};
+            const gasMap = (payload.gas && typeof payload.gas === 'object') ? payload.gas : {};
+            const loc = (payload.location && typeof payload.location === 'object') ? payload.location : null;
+            const wind = (payload.wind && typeof payload.wind === 'object') ? payload.wind : null;
+
+            const items: string[] = [];
+            const sigParts: string[] = [];
+
+            for (const [key, cfg] of Object.entries(devicesConfig)) {
+                if (!cfg || !cfg.enabled) continue;
+                const label = cfg.label || key;
+                const offlineAfter = typeof cfg.offline_after === 'number' ? cfg.offline_after : 120;
+                const logEntry = logs[key];
+                const logDesc = typeof logEntry?.description === 'string' ? logEntry.description.trim() : '';
+
+                if (logDesc && /^(error|unconnected|disconnected)/i.test(logDesc) || /\b(fail|timeout|unreachable)\b/i.test(logDesc)) {
+                    items.push(`${label}: ${logDesc}`);
+                    sigParts.push(`${key}:log:${logDesc}`);
+                    continue;
+                }
+
+                let minAge: number | null = null;
+                if (Array.isArray(cfg.species) && cfg.species.length > 0) {
+                    for (const sp of cfg.species) {
+                        const age = gasMap[sp]?.age_seconds;
+                        if (typeof age === 'number' && Number.isFinite(age)) {
+                            minAge = minAge === null ? age : Math.min(minAge, age);
+                        }
+                    }
+                } else if (key === 'GPS' && typeof loc?.age_seconds === 'number' && Number.isFinite(loc.age_seconds)) {
+                    minAge = loc.age_seconds;
+                } else if (key === 'Wind' && typeof wind?.age_seconds === 'number' && Number.isFinite(wind.age_seconds)) {
+                    minAge = wind.age_seconds;
+                }
+
+                if (minAge !== null && minAge > offlineAfter) {
+                    const mins = Math.floor(minAge / 60);
+                    const secs = Math.round(minAge % 60);
+                    const ageLabel = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+                    items.push(`${label}: No new data for ${ageLabel}`);
+                    sigParts.push(`${key}:offline`);
+                }
+            }
+
+            renderInstrumentPopup('\u26a0 Instrument Warning', items, sigParts.sort().join('|'));
+        };
+
         const startLivePollingFallback = () => {
             if (pollTimer !== null) return;
             const pollOnce = async () => {
@@ -668,6 +759,7 @@ async function main() {
                     if (res.ok) {
                         const data = await res.json();
                         processLiveGasSnapshot(data?.gas);
+                        processLiveInstrumentIssues(data);
                     }
                 } catch (e) {}
             };
@@ -682,6 +774,7 @@ async function main() {
                 try {
                     const data = JSON.parse(ev.data);
                     processLiveGasSnapshot(data?.gas);
+                    processLiveInstrumentIssues(data);
                 } catch (e) {}
             };
             liveSource.onerror = () => {
@@ -694,6 +787,21 @@ async function main() {
             };
         } else {
             startLivePollingFallback();
+        }
+    } else if (Array.isArray(campaignErrors) && campaignErrors.length > 0) {
+        const popupEl = document.getElementById('instrument-alert-popup');
+        const titleEl = document.getElementById('instrument-alert-title');
+        const listEl = document.getElementById('instrument-alert-list');
+        const dismissBtn = document.getElementById('instrument-alert-dismiss');
+        if (popupEl && listEl) {
+            if (titleEl) titleEl.textContent = '\u26a0 Campaign Instrument Errors';
+            const esc = (s: string) => s.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] || ch));
+            listEl.innerHTML = campaignErrors.map(e => {
+                const countTxt = e.count === 1 ? '1 error' : `${e.count} errors`;
+                return `<li><strong>${esc(e.sensor)}</strong> (${countTxt}, last at ${esc(e.last_at)}): ${esc(e.latest_message)}</li>`;
+            }).join('');
+            popupEl.classList.add('show');
+            dismissBtn?.addEventListener('click', () => popupEl.classList.remove('show'));
         }
     }
 

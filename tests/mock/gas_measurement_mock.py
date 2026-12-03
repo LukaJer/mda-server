@@ -46,6 +46,8 @@ class GasMeasurementMock(MeasurementMock):
             if self._is_enabled("CO12e") and now_mono - last_sent.get("CO12e", 0.0) >= self._interval("CO12e", 1.0):
                 last_sent["CO12e"] = now_mono
                 samples.append(("CO", 1.0 * math.sin(math.radians(3 * elapsed)) + 1.2, "ppm"))
+                if "CO2" in (self._cfg.get("CO12e", {}).get("species") or []):
+                    samples.append(("CO2", 50.0 * math.sin(math.radians(2 * elapsed)) + 430.0, "ppm"))
 
             if self._is_enabled("Picarro") and now_mono - last_sent.get("Picarro", 0.0) >= self._interval("Picarro", 2.0):
                 last_sent["Picarro"] = now_mono

@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import sqlite3
 import subprocess
 import tempfile
@@ -67,6 +68,28 @@ def serialize(func):
         except Exception as error:
             return {"error": str(error)}, 500
     return wrapper
+
+
+def _get_server_ips() -> list[str]:
+    """Return non-loopback IPv4 addresses of the host for display on the dashboard."""
+    ips: list[str] = []
+    try:
+        out = subprocess.check_output(["hostname", "-I"], text=True, timeout=1.0).strip()
+        for tok in out.split():
+            if ":" not in tok and not tok.startswith("127.") and tok not in ips:
+                ips.append(tok)
+    except Exception:
+        pass
+    if not ips:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("10.255.255.255", 1))
+                ip = s.getsockname()[0]
+                if ip and not ip.startswith("127."):
+                    ips.append(ip)
+        except Exception:
+            pass
+    return ips
 
 
 DEVICES_CONFIG_PATH = os.path.abspath(
@@ -671,6 +694,18 @@ def create_app() -> Flask:
                     "datetime": m.datetime,
                 }
 
+    def _record_server_log(sensor: str, description: str) -> None:
+        """Best-effort insert of a server/campaign log entry into the Log table."""
+        try:
+            db.session.add(Log(
+                datetime=datetime.datetime.now().replace(microsecond=0),
+                sensor=sensor,
+                description=description,
+            ))
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+
     @app.post("/measurement/<measurement_type>")
     @timeit
     def post_measurement(measurement_type: str):
@@ -691,6 +726,8 @@ def create_app() -> Flask:
                 try:
                     measurements.append(model_cls.create_from_json(item))
                 except (KeyError, ValueError, TypeError) as e:
+                    if measurement_type != "log":
+                        _record_server_log("Server", f"Error parsing {measurement_type} batch item {idx}: {e}")
                     return {"error": f"Invalid measurement payload at index {idx}: {e}"}, 400
 
             with live_cache_lock:
@@ -706,6 +743,8 @@ def create_app() -> Flask:
                 db.session.commit()
             except Exception as e:
                 db.session.rollback()
+                if measurement_type != "log":
+                    _record_server_log("Server", f"Database error saving {measurement_type} batch: {e}")
                 return {"error": f"Database error: {e}"}, 500
             for m in measurements:
                 _update_live_cache(measurement_type, m)
@@ -717,6 +756,8 @@ def create_app() -> Flask:
         try:
             measurement = model_cls.create_from_json(payload)
         except (KeyError, ValueError, TypeError) as e:
+            if measurement_type != "log":
+                _record_server_log("Server", f"Error parsing {measurement_type} payload: {e}")
             return {"error": f"Invalid measurement payload: {e}"}, 400
 
         with live_cache_lock:
@@ -731,6 +772,8 @@ def create_app() -> Flask:
             db.session.commit()
         except Exception as e:
             db.session.rollback()
+            if measurement_type != "log":
+                _record_server_log("Server", f"Database error saving {measurement_type}: {e}")
             return {"error": f"Database error: {e}"}, 500
         _update_live_cache(measurement_type, measurement)
         _notify_live_update()
@@ -900,8 +943,8 @@ def create_app() -> Flask:
             .where(GasMeasurement.datetime <= end_dt)
             .distinct()
         ).scalars().all()
+        dev_cfg = load_devices_config()
         if show_campaign.end is None:
-            dev_cfg = load_devices_config()
             configured = []
             for dev in dev_cfg.values():
                 if isinstance(dev, dict) and dev.get("enabled") and isinstance(dev.get("species"), list):
@@ -912,8 +955,40 @@ def create_app() -> Flask:
                 if sp not in configured:
                     configured.append(sp)
             available_species = configured or None
+            campaign_errors = []
         else:
             available_species = recorded_species
+            err_rows = db.session.execute(
+                db.select(Log)
+                .where(Log.datetime >= show_campaign.start)
+                .where(Log.datetime <= show_campaign.end)
+                .where(
+                    db.or_(
+                        Log.description.ilike('%error%'),
+                        Log.description.ilike('%fail%'),
+                        Log.description.ilike('%timeout%'),
+                        Log.description.ilike('%exception%'),
+                        Log.description == 'Unconnected',
+                        Log.description == 'Disconnected',
+                    )
+                )
+                .order_by(Log.datetime.asc(), Log.id.asc())
+            ).scalars().all()
+            grouped_errs: dict[str, dict] = {}
+            for lg in err_rows:
+                entry = grouped_errs.get(lg.sensor)
+                if entry is None:
+                    grouped_errs[lg.sensor] = {
+                        "sensor": lg.sensor,
+                        "count": 1,
+                        "latest_message": lg.description,
+                        "last_at": lg.datetime.strftime("%H:%M:%S"),
+                    }
+                else:
+                    entry["count"] += 1
+                    entry["latest_message"] = lg.description
+                    entry["last_at"] = lg.datetime.strftime("%H:%M:%S")
+            campaign_errors = list(grouped_errs.values())
         m_settings = dict(load_settings()["map"])
         mbtiles_list = _list_mbtiles(m_settings)
         active_name = m_settings.get("active_mbtiles") or ""
@@ -932,6 +1007,8 @@ def create_app() -> Flask:
             available_species=available_species,
             map_settings=m_settings,
             alert_settings=load_settings()["alerts"],
+            devices_config=dev_cfg,
+            campaign_errors=campaign_errors,
         )
 
     @app.post('/api/recovered-campaigns/dismiss')
@@ -973,6 +1050,7 @@ def create_app() -> Flask:
                 settings_version=sett_ver,
                 storage=_get_storage_status(),
                 recovered_campaigns=app.config.get("RECOVERED_CAMPAIGNS", []),
+                server_ips=_get_server_ips(),
                 now=now,
                 enable_measurements=recording_enabled)
         else:
@@ -1026,6 +1104,12 @@ def create_app() -> Flask:
             description=description,
         )
         db.session.add(new_campaign)
+        db.session.flush()
+        db.session.add(Log(
+            datetime=now,
+            sensor="Campaign",
+            description=f"Campaign #{new_campaign.id} started: {name}",
+        ))
         db.session.commit()
         _notify_live_update(bump_campaigns=True)
         return redirect('/campaign')
@@ -1036,10 +1120,89 @@ def create_app() -> Flask:
             db.select(Campaign).where(Campaign.id == campaign_id)
         ).scalar()
         if active_campaign and active_campaign.end is None:
-            active_campaign.end = datetime.datetime.now().replace(microsecond=0)
+            stop_dt = datetime.datetime.now().replace(microsecond=0)
+            active_campaign.end = stop_dt
+            cname = active_campaign.name or f"Campaign #{active_campaign.id}"
+            db.session.add(Log(
+                datetime=stop_dt,
+                sensor="Campaign",
+                description=f"Campaign #{active_campaign.id} stopped: {cname}",
+            ))
             db.session.commit()
             _notify_live_update(bump_campaigns=True)
         return redirect('/campaign')
+
+    @app.get('/api/campaign/<int:campaign_id>/logs')
+    def api_campaign_logs(campaign_id: int):
+        camp = db.session.execute(
+            db.select(Campaign).where(Campaign.id == campaign_id)
+        ).scalar()
+        if camp is None:
+            return jsonify({"error": "Campaign not found"}), 404
+
+        sensor_filter = (request.args.get('sensor') or '').strip()
+        errors_only = request.args.get('errors_only', '').lower() in ('1', 'true', 'yes')
+        download = request.args.get('download', '').lower() in ('1', 'true', 'yes')
+
+        base_q = db.select(Log).where(Log.datetime >= camp.start)
+        if camp.end is not None:
+            base_q = base_q.where(Log.datetime <= camp.end)
+
+        sensors = sorted({
+            s for s in db.session.execute(
+                base_q.with_only_columns(Log.sensor).distinct()
+            ).scalars().all()
+            if s
+        })
+
+        q = base_q
+        if sensor_filter:
+            q = q.where(Log.sensor == sensor_filter)
+        if errors_only:
+            q = q.where(
+                db.or_(
+                    Log.description.ilike('%error%'),
+                    Log.description.ilike('%fail%'),
+                    Log.description.ilike('%timeout%'),
+                    Log.description.ilike('%exception%'),
+                )
+            )
+        rows = db.session.execute(
+            q.order_by(Log.datetime.asc(), Log.id.asc()).limit(2000)
+        ).scalars().all()
+
+        if download:
+            lines = [
+                f"[{lg.datetime.strftime('%Y-%m-%d %H:%M:%S')}] [{lg.sensor}] {lg.description}"
+                for lg in rows
+            ]
+            body = "\n".join(lines) + ("\n" if lines else "")
+            return Response(
+                body,
+                mimetype="text/plain; charset=utf-8",
+                headers={
+                    "Content-Disposition": f"attachment; filename=campaign_{campaign_id}_logs.log"
+                },
+            )
+
+        return jsonify({
+            "campaign": {
+                "id": camp.id,
+                "name": camp.name or f"Campaign #{camp.id}",
+                "start": camp.start.isoformat(),
+                "end": camp.end.isoformat() if camp.end else None,
+            },
+            "sensors": sensors,
+            "logs": [
+                {
+                    "id": lg.id,
+                    "datetime": lg.datetime.isoformat(),
+                    "sensor": lg.sensor,
+                    "description": lg.description,
+                }
+                for lg in rows
+            ],
+        })
 
     def _build_live_payload_with_version(include_db: bool = True) -> tuple[dict, int]:
         now = datetime.datetime.now()

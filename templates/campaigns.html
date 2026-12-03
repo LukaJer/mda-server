@@ -817,6 +817,36 @@
                 border-top: 1px solid var(--border);
             }
         }
+        .modal-backdrop {
+            position: fixed;
+            inset: 0;
+            background: rgba(15, 23, 42, 0.55);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 16px;
+            z-index: 1200;
+        }
+        .modal-backdrop.open { display: flex; }
+        .modal-card {
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            box-shadow: 0 20px 50px rgba(0,0,0,0.25);
+            width: min(920px, 100%);
+            max-height: 88vh;
+            display: flex;
+            flex-direction: column;
+            padding: 18px;
+            gap: 12px;
+        }
+        .modal-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+        }
+        .modal-head h2 { margin: 0; font-size: 1.05rem; }
     </style>
 </head>
 <body>
@@ -831,9 +861,13 @@
                     <button type="button" class="tab-btn" data-tab="diagnostics">Diagnostics</button>
                     <button type="button" class="tab-btn" data-tab="settings">Settings</button>
                 </nav>
-                <div class="pill">
+                <div class="pill" title="Server status &amp; LAN IP">
                     <span class="dot" id="poll-dot"></span>
                     <span id="poll-status">Connecting...</span>
+                    {% if server_ips %}
+                    <span style="color:var(--muted);">&middot;</span>
+                    <span>{{ server_ips | join(', ') }}</span>
+                    {% endif %}
                 </div>
             </div>
         </header>
@@ -1007,6 +1041,7 @@
                                     <a class="btn btn-primary btn-sm" href="/map/{{ campaign.id }}">Map</a>
                                     <a class="btn btn-ghost btn-sm" href="/campaign/{{ campaign.id }}/download?format=json">JSON</a>
                                     <a class="btn btn-ghost btn-sm" href="/campaign/{{ campaign.id }}/download?format=csv">CSV</a>
+                                    <button type="button" class="btn btn-ghost btn-sm" onclick="openCampaignLogs({{ campaign.id }}, {{ (campaign.name or ('Campaign #' ~ campaign.id)) | tojson | forceescape }})">Logs</button>
                                     {% if not campaign.end %}
                                     <form action="/campaign/{{ campaign.id }}/stop" method="post" style="margin:0;">
                                         <button type="submit" class="btn btn-danger btn-sm">Stop</button>
@@ -1051,7 +1086,10 @@
                             Errors only
                         </label>
                     </div>
-                    <span class="subtitle" id="diag-meta"></span>
+                    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+                        <span class="subtitle" id="diag-meta"></span>
+                        <button type="button" class="btn btn-ghost btn-sm" id="diag-clear">Clear</button>
+                    </div>
                 </div>
                 <div class="diag-terminal" id="diag-terminal">Loading logs...</div>
                 <form id="prune-logs-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;justify-content:flex-end;">
@@ -1092,7 +1130,6 @@
             <section class="card">
                 <h2>
                     <span>Map Settings</span>
-                    <span class="subtitle" id="settings-save-status"></span>
                 </h2>
                 <form id="map-settings-form" class="settings-stack">
                     <div class="settings-two-col">
@@ -1133,6 +1170,7 @@
                     <div class="settings-actions">
                         <div class="actions-cell">
                             <button type="submit" class="btn btn-primary">Save Map Settings</button>
+                            <span class="subtitle" id="settings-save-status"></span>
                         </div>
                     </div>
                 </form>
@@ -1141,7 +1179,6 @@
             <section class="card">
                 <h2>
                     <span>Concentration Alert Thresholds</span>
-                    <span class="subtitle" id="alerts-save-status"></span>
                 </h2>
                 <form id="alert-settings-form" class="settings-stack">
                     <div class="settings-group">
@@ -1285,6 +1322,7 @@
                     <div class="settings-actions">
                         <div class="actions-cell">
                             <button type="submit" class="btn btn-primary">Save Alert Settings</button>
+                            <span class="subtitle" id="alerts-save-status"></span>
                         </div>
                     </div>
                 </form>
@@ -1293,7 +1331,6 @@
             <section class="card">
                 <h2>
                     <span>Security (4-Digit PIN)</span>
-                    <span class="subtitle" id="pin-save-status"></span>
                 </h2>
                 <form id="pin-settings-form" class="settings-stack">
                     <div class="form-row">
@@ -1312,11 +1349,37 @@
                         <div class="actions-cell">
                             <button type="submit" class="btn btn-primary">Update PIN</button>
                             <button type="button" class="btn btn-ghost" id="admin-lock-btn">Lock Now</button>
+                            <span class="subtitle" id="pin-save-status"></span>
                         </div>
                     </div>
                 </form>
             </section>
             </div>
+        </div>
+    </div>
+
+    <div id="campaign-logs-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="camp-log-title">
+        <div class="modal-card">
+            <div class="modal-head">
+                <h2 id="camp-log-title">Campaign Logs</h2>
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <a id="camp-log-download" class="btn btn-ghost btn-sm" href="#">Download .log</a>
+                    <button type="button" class="btn btn-ghost btn-sm" id="camp-log-close">Close</button>
+                </div>
+            </div>
+            <div class="diag-controls" style="justify-content:space-between;margin-bottom:0;">
+                <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+                    <select id="camp-log-sensor">
+                        <option value="">All sources</option>
+                    </select>
+                    <label class="diag-check">
+                        <input type="checkbox" id="camp-log-errors-only">
+                        Errors only
+                    </label>
+                </div>
+                <span class="subtitle" id="camp-log-meta"></span>
+            </div>
+            <div class="diag-terminal" id="camp-log-terminal" style="height:52vh;">Loading...</div>
         </div>
     </div>
 
@@ -1926,7 +1989,7 @@
                 if (src !== liveSource) return;
                 sseFailCount = 0;
                 dot.className = 'dot live';
-                status.textContent = 'Server Online (Live)';
+                status.textContent = 'Live';
             };
             src.onmessage = (ev) => {
                 if (src !== liveSource) return;
@@ -1935,7 +1998,7 @@
                     sseFailCount = 0;
                     updateTelemetry(data);
                     dot.className = 'dot live';
-                    status.textContent = 'Server Online (Live)';
+                    status.textContent = 'Live';
                     updated.textContent = `Updated ${new Date().toLocaleTimeString([], { hour12: false })}`;
                 } catch (e) {}
             };
@@ -1992,7 +2055,7 @@
                 if (ctrl !== liveFetchController || liveSource) return;
                 nextMs = updateTelemetry(data);
                 dot.className = 'dot live';
-                status.textContent = 'Server Online';
+                status.textContent = 'Online';
                 updated.textContent = `Updated ${new Date().toLocaleTimeString([], { hour12: false })}`;
             } catch (err) {
                 if (err && err.name === 'AbortError') {
@@ -2173,6 +2236,9 @@
             }
         });
 
+        let diagClearedAfterId = 0;
+        let latestDiagLogId = 0;
+
         async function pollDiagnostics() {
             if (!adminUnlocked || document.hidden || activeTab !== 'diagnostics') return;
             const sensor = document.getElementById('diag-sensor').value;
@@ -2222,9 +2288,15 @@
 
                 const term = document.getElementById('diag-terminal');
                 const atBottom = term.scrollHeight - term.scrollTop - term.clientHeight < 40;
-                const ordered = [...(data.logs || [])].reverse();
+                const rawLogs = data.logs || [];
+                for (const lg of rawLogs) {
+                    if ((lg.id || 0) > latestDiagLogId) latestDiagLogId = lg.id;
+                }
+                const ordered = [...rawLogs].reverse().filter(lg => (lg.id || 0) > diagClearedAfterId);
                 if (!ordered.length) {
-                    term.textContent = '(no matching log entries)';
+                    term.textContent = diagClearedAfterId > 0
+                        ? '(cleared \u2014 waiting for new logs)'
+                        : '(no matching log entries)';
                 } else {
                     term.innerHTML = ordered.map(lg => {
                         const ts = escapeHtml(formatLogTime(lg.datetime));
@@ -2244,6 +2316,12 @@
                 }
             }
         }
+
+        document.getElementById('diag-clear')?.addEventListener('click', () => {
+            diagClearedAfterId = latestDiagLogId;
+            const term = document.getElementById('diag-terminal');
+            if (term) term.textContent = '(cleared \u2014 waiting for new logs)';
+        });
 
         document.getElementById('prune-logs-form')?.addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -2764,6 +2842,90 @@
                 appendShell(`<div class="diag-line log-msg-err">[request failed]</div>`);
             }
         });
+
+        let activeCampLogId = null;
+
+        function buildCampaignLogParams() {
+            const params = new URLSearchParams();
+            const sensor = document.getElementById('camp-log-sensor')?.value || '';
+            const errorsOnly = document.getElementById('camp-log-errors-only')?.checked ? '1' : '0';
+            if (sensor) params.set('sensor', sensor);
+            params.set('errors_only', errorsOnly);
+            return params;
+        }
+
+        function updateCampaignLogDownloadHref() {
+            const dl = document.getElementById('camp-log-download');
+            if (!dl || !activeCampLogId) return;
+            const params = buildCampaignLogParams();
+            params.set('download', '1');
+            dl.href = `/api/campaign/${activeCampLogId}/logs?${params.toString()}`;
+        }
+
+        async function fetchCampaignLogs() {
+            if (!activeCampLogId) return;
+            const term = document.getElementById('camp-log-terminal');
+            const meta = document.getElementById('camp-log-meta');
+            updateCampaignLogDownloadHref();
+            try {
+                const params = buildCampaignLogParams();
+                const resp = await fetch(`/api/campaign/${activeCampLogId}/logs?${params.toString()}`);
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                const data = await resp.json();
+                const sel = document.getElementById('camp-log-sensor');
+                if (sel) {
+                    const current = sel.value;
+                    const opts = ['<option value="">All sources</option>']
+                        .concat((data.sensors || []).map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`));
+                    sel.innerHTML = opts.join('');
+                    if ([...sel.options].some(o => o.value === current)) sel.value = current;
+                }
+                const logs = data.logs || [];
+                if (meta) meta.textContent = `${logs.length} entr${logs.length === 1 ? 'y' : 'ies'}`;
+                if (!logs.length) {
+                    term.textContent = '(no log entries for this campaign)';
+                } else {
+                    term.innerHTML = logs.map(lg => {
+                        const ts = escapeHtml(formatLogTime(lg.datetime));
+                        const src = escapeHtml(lg.sensor.padEnd(10, ' '));
+                        const msg = escapeHtml(lg.description);
+                        const cls = classifyLogMsg(lg.description);
+                        return `<div class="diag-line"><span class="diag-ts">${ts}</span> <span class="diag-src">[${src}]</span> <span class="${cls}">${msg}</span></div>`;
+                    }).join('');
+                    term.scrollTop = term.scrollHeight;
+                }
+            } catch (err) {
+                if (term) term.textContent = '[error] failed to load campaign logs';
+                if (meta) meta.textContent = '';
+            }
+        }
+
+        function openCampaignLogs(campaignId, campaignName) {
+            activeCampLogId = campaignId;
+            const modal = document.getElementById('campaign-logs-modal');
+            const title = document.getElementById('camp-log-title');
+            const term = document.getElementById('camp-log-terminal');
+            const sel = document.getElementById('camp-log-sensor');
+            const errCb = document.getElementById('camp-log-errors-only');
+            if (title) title.textContent = `Campaign Logs \u2014 ${campaignName}`;
+            if (sel) sel.value = '';
+            if (errCb) errCb.checked = false;
+            if (term) term.textContent = 'Loading...';
+            modal?.classList.add('open');
+            fetchCampaignLogs();
+        }
+
+        function closeCampaignLogs() {
+            activeCampLogId = null;
+            document.getElementById('campaign-logs-modal')?.classList.remove('open');
+        }
+
+        document.getElementById('camp-log-close')?.addEventListener('click', closeCampaignLogs);
+        document.getElementById('campaign-logs-modal')?.addEventListener('click', (e) => {
+            if (e.target.id === 'campaign-logs-modal') closeCampaignLogs();
+        });
+        document.getElementById('camp-log-sensor')?.addEventListener('change', fetchCampaignLogs);
+        document.getElementById('camp-log-errors-only')?.addEventListener('change', fetchCampaignLogs);
 
         buildTelemetryCards();
         startLiveStream();
