@@ -942,6 +942,28 @@
             </div>
         </section>
 
+        <!-- Rolling Time-Series Chart -->
+        <section class="card" id="timeseries-card">
+            <h2 style="margin-bottom:0;">
+                <span>Rolling Time-Series</span>
+                <button type="button" class="btn btn-ghost btn-sm" id="ts-toggle-btn" aria-expanded="true">Hide</button>
+            </h2>
+            <div id="ts-body" style="margin-top:12px;">
+                <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:10px;">
+                    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                        <select id="ts-species" style="padding:5px 10px;border-radius:8px;border:1px solid var(--border);background:var(--card);color:var(--text);font-size:0.85rem;font-weight:600;"></select>
+                        <div style="display:inline-flex;gap:4px;" id="ts-window-btns">
+                            <button type="button" class="btn btn-ghost btn-sm ts-win-btn" data-minutes="5">5m</button>
+                            <button type="button" class="btn btn-primary btn-sm ts-win-btn" data-minutes="10">10m</button>
+                            <button type="button" class="btn btn-ghost btn-sm ts-win-btn" data-minutes="15">15m</button>
+                        </div>
+                    </div>
+                    <span class="subtitle" id="ts-stats">Loading...</span>
+                </div>
+                <canvas id="ts-canvas" style="width:100%;height:180px;display:block;border-radius:8px;background:rgba(15,23,42,0.03);border:1px solid var(--border);"></canvas>
+            </div>
+        </section>
+
         <!-- Start New Campaign -->
         <section class="card">
             <h2>Start New Campaign</h2>
@@ -1763,6 +1785,9 @@
                 knownSettingsVersion = data.settings_version;
             }
             const gas = data.gas || {};
+            if (typeof appendTimeseriesFromLive === 'function') {
+                appendTimeseriesFromLive(gas);
+            }
             const logs = data.logs || {};
             let fastestActiveMs = null;
             const notReady = [];
@@ -2926,6 +2951,206 @@
         });
         document.getElementById('camp-log-sensor')?.addEventListener('change', fetchCampaignLogs);
         document.getElementById('camp-log-errors-only')?.addEventListener('change', fetchCampaignLogs);
+
+        // --- Rolling Time-Series Chart ---
+        let tsSpecies = '';
+        let tsMinutes = 10;
+        let tsPoints = [];
+        let tsCollapsed = false;
+        const tsCanvas = document.getElementById('ts-canvas');
+        const tsSpeciesSel = document.getElementById('ts-species');
+        const tsStatsEl = document.getElementById('ts-stats');
+        const tsBodyEl = document.getElementById('ts-body');
+        const tsToggleBtn = document.getElementById('ts-toggle-btn');
+
+        function initTimeseriesControls() {
+            const list = [];
+            for (const inst of INSTRUMENTS) {
+                for (const sp of inst.species) {
+                    if (!list.includes(sp)) list.push(sp);
+                }
+            }
+            if (tsSpeciesSel && list.length) {
+                tsSpeciesSel.innerHTML = list.map(sp => `<option value="${escapeHtml(sp)}">${escapeHtml(sp)}</option>`).join('');
+                if (!tsSpecies || !list.includes(tsSpecies)) tsSpecies = list[0];
+                tsSpeciesSel.value = tsSpecies;
+            }
+        }
+
+        function drawTimeseries() {
+            if (!tsCanvas || tsCollapsed) return;
+            const rect = tsCanvas.getBoundingClientRect();
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            const w = Math.max(260, Math.round(rect.width || 600));
+            const h = 180;
+            if (tsCanvas.width !== w * dpr || tsCanvas.height !== h * dpr) {
+                tsCanvas.width = w * dpr;
+                tsCanvas.height = h * dpr;
+            }
+            const ctx = tsCanvas.getContext('2d');
+            if (!ctx) return;
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.clearRect(0, 0, w, h);
+
+            const nowMs = Date.now();
+            const startMs = nowMs - tsMinutes * 60 * 1000;
+            tsPoints = tsPoints.filter(p => p.t >= startMs);
+
+            const padL = 48, padR = 12, padT = 14, padB = 24;
+            const plotW = w - padL - padR;
+            const plotH = h - padT - padB;
+
+            if (!tsPoints.length) {
+                ctx.fillStyle = '#64748b';
+                ctx.font = '12px system-ui, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText(`No ${tsSpecies || ''} data in last ${tsMinutes} min`, w / 2, h / 2);
+                if (tsStatsEl) tsStatsEl.textContent = 'No recent data';
+                return;
+            }
+
+            let minV = Infinity, maxV = -Infinity;
+            for (const p of tsPoints) {
+                if (p.v < minV) minV = p.v;
+                if (p.v > maxV) maxV = p.v;
+            }
+            const alertOn = Boolean(ACTIVE_ALERTS?.enabled) && ACTIVE_ALERTS?.species_enabled?.[tsSpecies] !== false;
+            const limit = alertOn ? ACTIVE_ALERTS?.thresholds?.[tsSpecies] : null;
+            if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) {
+                minV = Math.min(minV, limit);
+                maxV = Math.max(maxV, limit);
+            }
+            if (minV === maxV) {
+                const pad = Math.max(Math.abs(minV) * 0.1, 1);
+                minV -= pad;
+                maxV += pad;
+            } else {
+                const pad = (maxV - minV) * 0.08;
+                minV -= pad;
+                maxV += pad;
+            }
+
+            const xOf = (t) => padL + ((t - startMs) / (tsMinutes * 60 * 1000)) * plotW;
+            const yOf = (v) => padT + (1 - (v - minV) / (maxV - minV)) * plotH;
+
+            // Grid lines & Y labels
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+            ctx.lineWidth = 1;
+            ctx.fillStyle = '#64748b';
+            ctx.font = '11px system-ui, sans-serif';
+            ctx.textAlign = 'right';
+            for (let i = 0; i <= 2; i++) {
+                const frac = i / 2;
+                const y = padT + frac * plotH;
+                const val = maxV - frac * (maxV - minV);
+                ctx.beginPath();
+                ctx.moveTo(padL, y);
+                ctx.lineTo(w - padR, y);
+                ctx.stroke();
+                ctx.fillText(val >= 100 ? val.toFixed(0) : val.toFixed(1), padL - 6, y + 4);
+            }
+
+            // Time labels
+            ctx.textAlign = 'left';
+            const startLbl = new Date(startMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+            const endLbl = new Date(nowMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+            ctx.fillText(startLbl, padL, h - 6);
+            ctx.textAlign = 'right';
+            ctx.fillText(endLbl, w - padR, h - 6);
+
+            // Threshold dashed line
+            if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) {
+                const ly = yOf(limit);
+                ctx.save();
+                ctx.setLineDash([5, 4]);
+                ctx.strokeStyle = '#dc2626';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.moveTo(padL, ly);
+                ctx.lineTo(w - padR, ly);
+                ctx.stroke();
+                ctx.restore();
+            }
+
+            // Data polyline
+            ctx.strokeStyle = '#0284c7';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            tsPoints.forEach((p, idx) => {
+                const x = xOf(p.t);
+                const y = yOf(p.v);
+                if (idx === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+            });
+            ctx.stroke();
+
+            const lastPt = tsPoints[tsPoints.length - 1];
+            ctx.fillStyle = '#0284c7';
+            ctx.beginPath();
+            ctx.arc(xOf(lastPt.t), yOf(lastPt.v), 3, 0, Math.PI * 2);
+            ctx.fill();
+
+            const rawMin = Math.min(...tsPoints.map(p => p.v));
+            const rawMax = Math.max(...tsPoints.map(p => p.v));
+            if (tsStatsEl) {
+                tsStatsEl.textContent = `Now: ${formatVal(lastPt.v)} \u00b7 Min: ${formatVal(rawMin)} \u00b7 Max: ${formatVal(rawMax)}`;
+            }
+        }
+
+        async function loadTimeseries() {
+            if (!tsSpecies || tsCollapsed) return;
+            try {
+                const resp = await fetch(`/api/timeseries?type=${encodeURIComponent(tsSpecies)}&minutes=${tsMinutes}`);
+                if (!resp.ok) return;
+                const data = await resp.json();
+                tsPoints = (data.points || []).map(p => ({
+                    t: Date.parse(p.datetime) || Date.now(),
+                    v: Number(p.concentration),
+                })).filter(p => Number.isFinite(p.v));
+                drawTimeseries();
+            } catch (e) {}
+        }
+
+        function appendTimeseriesFromLive(gasMap) {
+            if (!tsSpecies || !gasMap || !gasMap[tsSpecies]) return;
+            const entry = gasMap[tsSpecies];
+            if (typeof entry.concentration !== 'number' || !Number.isFinite(entry.concentration)) return;
+            const t = entry.datetime ? (Date.parse(entry.datetime) || Date.now()) : Date.now();
+            const last = tsPoints[tsPoints.length - 1];
+            if (!last || t > last.t) {
+                tsPoints.push({ t, v: entry.concentration });
+                drawTimeseries();
+            }
+        }
+
+        tsSpeciesSel?.addEventListener('change', () => {
+            tsSpecies = tsSpeciesSel.value;
+            loadTimeseries();
+        });
+
+        document.querySelectorAll('.ts-win-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                tsMinutes = parseInt(btn.dataset.minutes || '10', 10);
+                document.querySelectorAll('.ts-win-btn').forEach(b => {
+                    b.classList.toggle('btn-primary', b === btn);
+                    b.classList.toggle('btn-ghost', b !== btn);
+                });
+                loadTimeseries();
+            });
+        });
+
+        tsToggleBtn?.addEventListener('click', () => {
+            tsCollapsed = !tsCollapsed;
+            if (tsBodyEl) tsBodyEl.style.display = tsCollapsed ? 'none' : '';
+            tsToggleBtn.textContent = tsCollapsed ? 'Show' : 'Hide';
+            tsToggleBtn.setAttribute('aria-expanded', String(!tsCollapsed));
+            if (!tsCollapsed) loadTimeseries();
+        });
+
+        window.addEventListener('resize', () => { if (!tsCollapsed) drawTimeseries(); });
+
+        initTimeseriesControls();
+        loadTimeseries();
 
         buildTelemetryCards();
         startLiveStream();

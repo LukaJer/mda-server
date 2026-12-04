@@ -600,6 +600,57 @@ async function main() {
         }
     }
 
+    const escapeHtmlNote = (s: string): string =>
+        s.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] || ch));
+
+    const notesLayer = L.layerGroup().addTo(map);
+    const addNotePinToMap = (n: { id: number; datetime: string; label: string; note?: string; latitude: number; longitude: number }) => {
+        if (!Number.isFinite(n.latitude) || !Number.isFinite(n.longitude)) return;
+        const low = (n.label || '').toLowerCase();
+        let pinColor = '#0284c7';
+        if (low === 'truck') pinColor = '#d97706';
+        else if (low === 'construction') pinColor = '#ca8a04';
+        else if (low === 'tunnel') pinColor = '#4f46e5';
+        const svg = `<svg class="campaign-note-svg-pin" width="24" height="32" viewBox="0 0 24 32" xmlns="http://www.w3.org/2000/svg"><path d="M12 1C5.925 1 1 5.925 1 12c0 7.5 11 19 11 19s11-11.5 11-19C23 5.925 18.075 1 12 1z" fill="${pinColor}" stroke="#ffffff" stroke-width="2"/><circle cx="12" cy="12" r="4" fill="#ffffff"/></svg>`;
+        const icon = L.divIcon({
+            className: 'campaign-note-icon',
+            html: svg,
+            iconSize: [24, 32],
+            iconAnchor: [12, 32],
+            popupAnchor: [0, -30],
+        });
+        const m = L.marker([n.latitude, n.longitude], { icon });
+        const tStr = n.datetime ? new Date(n.datetime).toLocaleTimeString([], { hour12: false }) : '';
+        const noteLine = n.note ? `<div style="margin-top:4px;">${escapeHtmlNote(n.note)}</div>` : '';
+        const delBtn = isLive
+            ? `<div style="margin-top:6px;"><button type="button" class="note-del-btn" data-note-id="${n.id}" style="border:1px solid #cbd5e1;background:#fff;border-radius:4px;padding:2px 8px;font-size:11px;cursor:pointer;">Delete</button></div>`
+            : '';
+        m.bindPopup(`<div><strong>\ud83d\udccc ${escapeHtmlNote(n.label)}</strong> <span style="color:#64748b;">(${escapeHtmlNote(tStr)})</span>${noteLine}${delBtn}</div>`);
+        m.on('popupopen', () => {
+            const btn = m.getPopup()?.getElement()?.querySelector('.note-del-btn') as HTMLButtonElement | null;
+            btn?.addEventListener('click', async () => {
+                if (!campaign_id) return;
+                const res = await fetch(`/api/campaign/${campaign_id}/notes/${n.id}`, { method: 'DELETE' });
+                if (res.ok) notesLayer.removeLayer(m);
+            });
+        });
+        notesLayer.addLayer(m);
+    };
+
+    const loadCampaignNotes = async () => {
+        if (!campaign_id) return;
+        try {
+            const resp = await fetch(`/api/campaign/${campaign_id}/notes`);
+            if (!resp.ok) return;
+            const data = await resp.json();
+            notesLayer.clearLayers();
+            for (const n of (data.notes || [])) {
+                addNotePinToMap(n);
+            }
+        } catch (e) {}
+    };
+    loadCampaignNotes();
+
     if (isLive) {
         let liveSource: EventSource | null = null;
         let sseFailCount = 0;
@@ -751,6 +802,122 @@ async function main() {
             renderInstrumentPopup('\u26a0 Instrument Warning', items, sigParts.sort().join('|'));
         };
 
+        let latestGpsFix: { lat: number; lon: number; updatedAtMs: number } | null = null;
+        const dropTagBtn = document.getElementById('drop-tag-btn') as HTMLButtonElement | null;
+        const dropTagMenu = document.getElementById('drop-tag-menu');
+        const dropTagStatus = document.getElementById('drop-tag-status');
+        const dropTagCustomForm = document.getElementById('drop-tag-custom-form') as HTMLFormElement | null;
+        const dropTagCustomInput = document.getElementById('drop-tag-custom-input') as HTMLInputElement | null;
+
+        const hasFreshGpsForNotes = (): boolean => {
+            if (!latestGpsFix) return false;
+            return (Date.now() - latestGpsFix.updatedAtMs) <= 60000;
+        };
+
+        const syncDropTagButtonState = () => {
+            if (!dropTagBtn) return;
+            const ok = hasFreshGpsForNotes();
+            dropTagBtn.disabled = !ok;
+            if (ok) {
+                dropTagBtn.textContent = '\ud83d\udccc Drop Tag';
+                dropTagBtn.title = 'Save a field note at current GPS position';
+            } else {
+                dropTagBtn.textContent = '\ud83d\udccc Drop Tag (No GPS)';
+                dropTagBtn.title = 'GPS fix required to drop a tag';
+                dropTagMenu?.classList.remove('open');
+            }
+        };
+
+        function updateLiveGpsForNotes(loc: any) {
+            if (!loc || typeof loc.latitude !== 'number' || typeof loc.longitude !== 'number') {
+                syncDropTagButtonState();
+                return;
+            }
+            const ageSec = typeof loc.age_seconds === 'number' ? loc.age_seconds : 0;
+            const validCoords = Number.isFinite(loc.latitude) && Number.isFinite(loc.longitude)
+                && !(Math.abs(loc.latitude) < 1e-6 && Math.abs(loc.longitude) < 1e-6);
+            if (validCoords && ageSec <= 60) {
+                latestGpsFix = {
+                    lat: loc.latitude,
+                    lon: loc.longitude,
+                    updatedAtMs: Date.now() - ageSec * 1000,
+                };
+            }
+            syncDropTagButtonState();
+        }
+
+        live_marker.on('move', () => {
+            const ll = live_marker.getLatLng();
+            if (ll && Number.isFinite(ll.lat) && Number.isFinite(ll.lng)
+                && !(Math.abs(ll.lat) < 1e-6 && Math.abs(ll.lng) < 1e-6)) {
+                latestGpsFix = { lat: ll.lat, lon: ll.lng, updatedAtMs: Date.now() };
+                syncDropTagButtonState();
+            }
+        });
+
+        fetch('/api/live')
+            .then(r => (r.ok ? r.json() : null))
+            .then(data => {
+                if (!data) return;
+                processLiveGasSnapshot(data?.gas);
+                processLiveInstrumentIssues(data);
+                updateLiveGpsForNotes(data?.location);
+            })
+            .catch(() => {});
+
+        const submitCampaignNote = async (label: string, note: string) => {
+            if (!campaign_id || !hasFreshGpsForNotes() || !latestGpsFix) {
+                if (dropTagStatus) dropTagStatus.textContent = 'Valid GPS fix required.';
+                syncDropTagButtonState();
+                return;
+            }
+            if (dropTagStatus) dropTagStatus.textContent = 'Saving...';
+            try {
+                const resp = await fetch(`/api/campaign/${campaign_id}/notes`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        label,
+                        note,
+                        latitude: latestGpsFix.lat,
+                        longitude: latestGpsFix.lon,
+                    }),
+                });
+                const data = await resp.json();
+                if (!resp.ok) {
+                    if (dropTagStatus) dropTagStatus.textContent = data.error || 'Failed to save tag';
+                    return;
+                }
+                if (data.note) addNotePinToMap(data.note);
+                if (dropTagCustomInput) dropTagCustomInput.value = '';
+                if (dropTagStatus) dropTagStatus.textContent = `Saved "${label}"`;
+                setTimeout(() => {
+                    dropTagMenu?.classList.remove('open');
+                    if (dropTagStatus) dropTagStatus.textContent = '';
+                }, 900);
+            } catch (e) {
+                if (dropTagStatus) dropTagStatus.textContent = 'Network error saving tag';
+            }
+        };
+
+        window.setInterval(syncDropTagButtonState, 3000);
+        dropTagBtn?.addEventListener('click', () => {
+            if (dropTagBtn.disabled) return;
+            dropTagMenu?.classList.toggle('open');
+        });
+        document.querySelectorAll('.drop-tag-preset').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const lbl = (btn as HTMLElement).dataset.label || '';
+                if (lbl) submitCampaignNote(lbl, '');
+            });
+        });
+        dropTagCustomForm?.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const txt = (dropTagCustomInput?.value || '').trim();
+            if (!txt) return;
+            submitCampaignNote('Note', txt);
+        });
+
         const startLivePollingFallback = () => {
             if (pollTimer !== null) return;
             const pollOnce = async () => {
@@ -760,6 +927,7 @@ async function main() {
                         const data = await res.json();
                         processLiveGasSnapshot(data?.gas);
                         processLiveInstrumentIssues(data);
+                        updateLiveGpsForNotes(data?.location);
                     }
                 } catch (e) {}
             };
@@ -775,6 +943,7 @@ async function main() {
                     const data = JSON.parse(ev.data);
                     processLiveGasSnapshot(data?.gas);
                     processLiveInstrumentIssues(data);
+                    updateLiveGpsForNotes(data?.location);
                 } catch (e) {}
             };
             liveSource.onerror = () => {

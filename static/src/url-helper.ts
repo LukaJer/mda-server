@@ -13,7 +13,7 @@ export function is_screenshot_mode() {
 
 export function extractCampaignIdFromCurrentUrl(): number {
     const url = window.location.href;
-    const match = url.match(/\/map\/(\d+)\/screenshot/);
+    const match = url.match(/\/map\/(\d+)/);
 
     if (match) {
         return parseInt(match[1], 10);

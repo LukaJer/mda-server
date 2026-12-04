@@ -27,6 +27,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from models.average_wind_measurement_with_location import AverageWindMeasurementWithLocation
 from models.base_model import db
 from models.campaign_model import Campaign
+from models.campaign_note_model import CampaignNote
 from models.gas_measurement_model import GasMeasurement
 from models.gas_measurement_with_location import GasMeasurementWithLocation
 from models.location_measurement_model import LocationMeasurement
@@ -1000,6 +1001,9 @@ def create_app() -> Flask:
         m_settings["has_local_png"] = os.path.isdir(os.path.join(tiles_root, "osm"))
         m_settings["has_local_gray_png"] = os.path.isdir(os.path.join(tiles_root, "osm_grayscale"))
 
+        bundle_path = os.path.join(os.path.dirname(__file__), "static", "dist", "bundle.js")
+        bundle_version = int(os.path.getmtime(bundle_path)) if os.path.exists(bundle_path) else 1
+
         return render_template(
             'index.html',
             campaign=show_campaign,
@@ -1009,6 +1013,7 @@ def create_app() -> Flask:
             alert_settings=load_settings()["alerts"],
             devices_config=dev_cfg,
             campaign_errors=campaign_errors,
+            bundle_version=bundle_version,
         )
 
     @app.post('/api/recovered-campaigns/dismiss')
@@ -1203,6 +1208,127 @@ def create_app() -> Flask:
                 for lg in rows
             ],
         })
+
+    @app.get('/api/timeseries')
+    def api_timeseries():
+        species = (request.args.get('type') or '').strip()
+        if not species:
+            return jsonify({"error": "Missing type parameter"}), 400
+        try:
+            minutes = min(max(int(request.args.get('minutes', 10)), 1), 60)
+        except ValueError:
+            minutes = 10
+        now = datetime.datetime.now()
+        cutoff = now - datetime.timedelta(minutes=minutes)
+        rows = db.session.execute(
+            db.select(GasMeasurement)
+            .where(GasMeasurement.type == species)
+            .where(GasMeasurement.datetime >= cutoff)
+            .order_by(GasMeasurement.datetime.asc())
+        ).scalars().all()
+        if len(rows) > 600:
+            step = max(1, len(rows) // 600)
+            rows = rows[::step]
+        points = []
+        for r in rows:
+            val = _finite_float(r.concentration)
+            if val is not None:
+                points.append({
+                    "datetime": r.datetime.isoformat(),
+                    "concentration": val,
+                })
+        return jsonify({"type": species, "minutes": minutes, "points": points})
+
+    @app.get('/api/campaign/<int:campaign_id>/notes')
+    def api_campaign_notes_list(campaign_id: int):
+        camp = db.session.execute(
+            db.select(Campaign).where(Campaign.id == campaign_id)
+        ).scalar()
+        if camp is None:
+            return jsonify({"error": "Campaign not found"}), 404
+        rows = db.session.execute(
+            db.select(CampaignNote)
+            .where(CampaignNote.campaign_id == campaign_id)
+            .order_by(CampaignNote.datetime.asc(), CampaignNote.id.asc())
+        ).scalars().all()
+        return jsonify({"notes": [n.serialize() for n in rows]})
+
+    @app.post('/api/campaign/<int:campaign_id>/notes')
+    def api_campaign_notes_create(campaign_id: int):
+        camp = db.session.execute(
+            db.select(Campaign).where(Campaign.id == campaign_id)
+        ).scalar()
+        if camp is None:
+            return jsonify({"error": "Campaign not found"}), 404
+        if camp.end is not None:
+            return jsonify({"error": "Campaign is already finished"}), 409
+
+        payload = request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Request must be a JSON object"}), 400
+        label = str(payload.get("label") or "").strip()[:40]
+        note_text = str(payload.get("note") or "").strip()[:240]
+        if not label:
+            return jsonify({"error": "Tag label is required"}), 400
+
+        lat = _finite_float(payload.get("latitude"))
+        lon = _finite_float(payload.get("longitude"))
+        now = datetime.datetime.now().replace(microsecond=0)
+
+        if lat is None or lon is None or not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0) or (abs(lat) < 1e-6 and abs(lon) < 1e-6):
+            # Check in-memory live_cache first, then latest LocationMeasurement within 60s
+            with live_cache_lock:
+                c_loc = live_cache.get("location")
+                if c_loc is not None and (now - c_loc["datetime"]).total_seconds() <= 60:
+                    c_lat = _finite_float(c_loc.get("latitude"))
+                    c_lon = _finite_float(c_loc.get("longitude"))
+                    if c_lat is not None and c_lon is not None and not (abs(c_lat) < 1e-6 and abs(c_lon) < 1e-6):
+                        lat, lon = c_lat, c_lon
+            if lat is None or lon is None:
+                cutoff = now - datetime.timedelta(seconds=60)
+                latest_loc = db.session.execute(
+                    db.select(LocationMeasurement)
+                    .where(LocationMeasurement.datetime >= cutoff)
+                    .order_by(LocationMeasurement.datetime.desc())
+                    .limit(1)
+                ).scalar()
+                if latest_loc is not None:
+                    c_lat = _finite_float(latest_loc.latitude)
+                    c_lon = _finite_float(latest_loc.longitude)
+                    if c_lat is not None and c_lon is not None and not (abs(c_lat) < 1e-6 and abs(c_lon) < 1e-6):
+                        lat, lon = c_lat, c_lon
+                    else:
+                        lat, lon = None, None
+                else:
+                    lat, lon = None, None
+
+        if lat is None or lon is None:
+            return jsonify({"error": "Valid GPS fix is required to drop a tag"}), 400
+
+        rec = CampaignNote(
+            campaign_id=campaign_id,
+            datetime=now,
+            label=label,
+            note=note_text or None,
+            latitude=lat,
+            longitude=lon,
+        )
+        db.session.add(rec)
+        db.session.commit()
+        return jsonify({"note": rec.serialize()}), 201
+
+    @app.delete('/api/campaign/<int:campaign_id>/notes/<int:note_id>')
+    def api_campaign_notes_delete(campaign_id: int, note_id: int):
+        rec = db.session.execute(
+            db.select(CampaignNote)
+            .where(CampaignNote.id == note_id)
+            .where(CampaignNote.campaign_id == campaign_id)
+        ).scalar()
+        if rec is None:
+            return jsonify({"error": "Note not found"}), 404
+        db.session.delete(rec)
+        db.session.commit()
+        return jsonify({"ok": True})
 
     def _build_live_payload_with_version(include_db: bool = True) -> tuple[dict, int]:
         now = datetime.datetime.now()
@@ -2285,6 +2411,22 @@ def create_app() -> Flask:
                         yield out.getvalue()
                         out.seek(0)
                         out.truncate(0)
+                notes_iter = db.session.execute(
+                    db.select(CampaignNote)
+                    .where(CampaignNote.campaign_id == target.id)
+                    .order_by(CampaignNote.datetime.asc(), CampaignNote.id.asc())
+                ).scalars().all()
+                for n in notes_iter:
+                    writer.writerow([
+                        n.datetime.isoformat(),
+                        f"NOTE:{n.label}",
+                        n.note or '',
+                        '',
+                        n.latitude,
+                        n.longitude,
+                        '',
+                        '',
+                    ])
                 remainder = out.getvalue()
                 if remainder:
                     yield remainder
@@ -2377,7 +2519,25 @@ def create_app() -> Flask:
                     wind_chunks.clear()
             if wind_chunks:
                 yield ''.join(wind_chunks)
-            yield '\n  ]\n}\n'
+            yield '\n  ],\n  "notes": ['
+            notes_rows = db.session.execute(
+                db.select(CampaignNote)
+                .where(CampaignNote.campaign_id == target.id)
+                .order_by(CampaignNote.datetime.asc(), CampaignNote.id.asc())
+            ).scalars().all()
+            note_chunks = [
+                ('' if idx == 0 else ', ') + json.dumps({
+                    'datetime': n.datetime.isoformat(),
+                    'label': n.label,
+                    'note': n.note or '',
+                    'latitude': _finite_float(n.latitude),
+                    'longitude': _finite_float(n.longitude),
+                }, allow_nan=False)
+                for idx, n in enumerate(notes_rows)
+            ]
+            if note_chunks:
+                yield ''.join(note_chunks)
+            yield ']\n}\n'
 
         return Response(
             stream_with_context(generate_json()),
