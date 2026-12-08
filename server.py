@@ -1891,6 +1891,58 @@ def create_app() -> Flask:
                     ports.append(p)
         return jsonify({"ports": ports})
 
+    @app.get('/api/network-scan')
+    def api_network_scan():
+        denied = _require_admin_pin()
+        if denied is not None:
+            return denied
+
+        if not shutil.which("arp-scan"):
+            return jsonify({"error": "arp-scan is not installed (install with: sudo apt install arp-scan)"}), 500
+
+        hosts = []
+        arp_err = None
+
+        # Try sudo -n arp-scan --localnet first, then arp-scan --localnet
+        for cmd in (["sudo", "-n", "arp-scan", "--localnet"], ["arp-scan", "--localnet"]):
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+                if proc.returncode == 0:
+                    arp_err = None
+                    for line in (proc.stdout or "").splitlines():
+                        m = re.match(r"^(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F:]{17})\s*(.*)$", line.strip())
+                        if m:
+                            hosts.append({
+                                "ip": m.group(1),
+                                "mac": m.group(2).lower(),
+                                "vendor": m.group(3).strip(),
+                            })
+                    break
+                else:
+                    arp_err = (proc.stderr or proc.stdout or "").strip()
+            except subprocess.TimeoutExpired:
+                arp_err = "arp-scan timed out after 15s"
+                break
+            except Exception as e:
+                arp_err = str(e)
+
+        if arp_err is not None:
+            return jsonify({"error": f"arp-scan failed: {arp_err}"}), 500
+
+        # Deduplicate by IP and sort numerically
+        seen = set()
+        unique_hosts = []
+        for h in hosts:
+            if h["ip"] not in seen:
+                seen.add(h["ip"])
+                unique_hosts.append(h)
+        unique_hosts.sort(key=lambda h: tuple(int(p) for p in h["ip"].split(".")))
+
+        return jsonify({
+            "method": "arp-scan",
+            "hosts": unique_hosts,
+        })
+
     @app.post('/api/service/restart')
     def api_service_restart():
         denied = _require_admin_pin()

@@ -1392,6 +1392,15 @@
 
             <section class="card">
                 <h2>
+                    <span>Network Scanner (<code>arp-scan --localnet</code>)</span>
+                    <button type="button" class="btn btn-primary btn-sm" id="network-scan-btn">Scan Network</button>
+                </h2>
+                <p class="subtitle" id="network-scan-status" style="margin-bottom:10px;">Discover devices on the local network (e.g. Modbus/TCP analyzers) to find their IP addresses.</p>
+                <div id="network-scan-results"></div>
+            </section>
+
+            <section class="card">
+                <h2>
                     <span>Service Control (systemd)</span>
                 </h2>
                 <p class="subtitle" style="margin-bottom:12px;">Restart background services after changing <code>devices.json</code> or hardware connections.</p>
@@ -2778,6 +2787,103 @@
                 restartService('server');
             }
         });
+
+        async function runNetworkScan() {
+            const btn = document.getElementById('network-scan-btn');
+            const statusEl = document.getElementById('network-scan-status');
+            const resultsEl = document.getElementById('network-scan-results');
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = 'Scanning...';
+            }
+            if (statusEl) statusEl.textContent = 'Running network scan...';
+            if (resultsEl) resultsEl.innerHTML = '';
+            try {
+                const resp = await fetch('/api/network-scan');
+                if (resp.status === 401) {
+                    adminUnlocked = false;
+                    syncAdminLockUI();
+                    return;
+                }
+                const data = await resp.json();
+                if (!resp.ok) {
+                    if (statusEl) statusEl.textContent = data.error || `Scan failed (HTTP ${resp.status})`;
+                    return;
+                }
+                const hosts = data.hosts || [];
+                if (statusEl) statusEl.textContent = `Found ${hosts.length} host${hosts.length === 1 ? '' : 's'} via arp-scan --localnet.`;
+
+                if (!resultsEl) return;
+                if (hosts.length === 0) {
+                    resultsEl.innerHTML = '<div class="subtitle">No hosts discovered.</div>';
+                    return;
+                }
+
+                // Map configured device IPs to device names for quick identification
+                const ipToDevices = {};
+                if (typeof DEVICES_CONFIG === 'object' && DEVICES_CONFIG) {
+                    Object.entries(DEVICES_CONFIG).forEach(([name, cfg]) => {
+                        if (cfg && cfg.host) {
+                            const ip = String(cfg.host).trim();
+                            if (!ipToDevices[ip]) ipToDevices[ip] = [];
+                            ipToDevices[ip].push(name);
+                        }
+                    });
+                }
+
+                const rowsHtml = hosts.map(h => {
+                    const matched = ipToDevices[h.ip] || [];
+                    const badgeHtml = matched.map(n => `<span class="badge" style="margin-left:6px;background:rgba(59,130,246,0.18);color:#93c5fd;">${escapeHtml(n)}</span>`).join('');
+                    return `
+                        <tr>
+                            <td style="font-family:monospace;">${escapeHtml(h.ip)}${badgeHtml}</td>
+                            <td style="font-family:monospace;color:var(--muted);">${escapeHtml(h.mac || '—')}</td>
+                            <td>${escapeHtml(h.vendor || '—')}</td>
+                            <td style="text-align:right;">
+                                <button type="button" class="btn btn-ghost btn-sm net-copy-ip-btn" data-ip="${escapeHtml(h.ip)}">Copy IP</button>
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+
+                resultsEl.innerHTML = `
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>IP Address</th>
+                                    <th>MAC Address</th>
+                                    <th>Vendor / Info</th>
+                                    <th style="text-align:right;">Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>${rowsHtml}</tbody>
+                        </table>
+                    </div>
+                `;
+
+                resultsEl.querySelectorAll('.net-copy-ip-btn').forEach(copyBtn => {
+                    copyBtn.addEventListener('click', async () => {
+                        const ip = copyBtn.dataset.ip || '';
+                        try {
+                            await navigator.clipboard.writeText(ip);
+                            copyBtn.textContent = 'Copied!';
+                            setTimeout(() => { copyBtn.textContent = 'Copy IP'; }, 1500);
+                        } catch (_) {
+                            copyBtn.textContent = ip;
+                        }
+                    });
+                });
+            } catch (err) {
+                if (statusEl) statusEl.textContent = 'Network scan request failed.';
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = 'Scan Network';
+                }
+            }
+        }
+        document.getElementById('network-scan-btn')?.addEventListener('click', runNetworkScan);
 
         // Settings tab logic
         const INITIAL_SETTINGS = {{ settings | tojson }};
