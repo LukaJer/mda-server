@@ -2607,6 +2607,33 @@
                         </div>`;
                 }
 
+                let grimmExtrasHtml = '';
+                if (key === 'Grimm11D') {
+                    const autoRestart = Boolean(dev.auto_restart_enabled);
+                    const autoTimeout = dev.auto_restart_timeout ?? 60;
+                    grimmExtrasHtml = `
+                        <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:10px;">
+                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;">
+                                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+                                    <input type="checkbox" class="dev-grimm-auto-restart" data-dev="${escapeHtml(key)}" ${autoRestart ? 'checked' : ''}>
+                                    <span>Auto-send <code>R\\r</code> if no mass data arrives</span>
+                                </label>
+                                <div style="display:inline-flex;align-items:center;gap:6px;">
+                                    <label style="font-size:12px;color:var(--muted);">Timeout (s)</label>
+                                    <input type="number" class="dev-grimm-auto-timeout" data-dev="${escapeHtml(key)}" min="15" max="3600" step="1" value="${escapeHtml(String(autoTimeout))}" style="width:84px;">
+                                </div>
+                            </div>
+                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                                <span style="font-size:12px;color:var(--muted);margin-right:4px;">Serial Commands:</span>
+                                <button type="button" class="btn btn-ghost btn-sm grimm-cmd-btn" data-cmd="R" title="Send R\\r (Run / Restart measurement)">&#9654; Run / Restart (R)</button>
+                                <button type="button" class="btn btn-ghost btn-sm grimm-cmd-btn" data-cmd="S" title="Send S\\r (Stop measurement)">&#9209; Stop (S)</button>
+                                <button type="button" class="btn btn-ghost btn-sm grimm-cmd-btn" data-cmd="M" title="Send M\\r — switch output to PM10/PM4/PM2.5/PM1 mass concentration (µg/m³) instead of particle counts">&#9878; Mass Mode (M)</button>
+                                <span class="subtitle" id="grimm-cmd-status"></span>
+                            </div>
+                            <div class="subtitle" style="font-size:11px;"><strong>Mass Mode (M)</strong> switches serial output to PM10/PM4/PM2.5/PM1 mass concentrations (µg/m³) instead of raw particle counts (required for EnvBike).</div>
+                        </div>`;
+                }
+
                 return `
                     <div class="device-cfg-card" data-dev-card="${escapeHtml(key)}">
                         <div class="device-cfg-head">
@@ -2635,6 +2662,7 @@
                             </div>
                         </div>
                         ${speciesHtml}
+                        ${grimmExtrasHtml}
                     </div>`;
             }).join('');
             listEl.innerHTML = html;
@@ -2652,6 +2680,37 @@
             listEl.querySelectorAll('input, select').forEach(el => {
                 el.addEventListener('input', () => { devicesDirty = true; });
                 el.addEventListener('change', () => { devicesDirty = true; });
+            });
+            listEl.querySelectorAll('.grimm-cmd-btn').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const cmd = btn.dataset.cmd;
+                    const statusEl = document.getElementById('grimm-cmd-status');
+                    if (!cmd) return;
+                    if (statusEl) statusEl.textContent = `Sending ${cmd}...`;
+                    try {
+                        const resp = await fetch('/api/devices/grimm/command', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ command: cmd }),
+                        });
+                        if (resp.status === 401) {
+                            adminUnlocked = false;
+                            syncAdminLockUI();
+                            return;
+                        }
+                        const data = await resp.json();
+                        if (!resp.ok) {
+                            if (statusEl) statusEl.textContent = data.error || `Command failed (HTTP ${resp.status})`;
+                            return;
+                        }
+                        if (statusEl) {
+                            statusEl.textContent = data.message || `Queued '${cmd}'`;
+                            setTimeout(() => { if (statusEl.textContent === (data.message || `Queued '${cmd}'`)) statusEl.textContent = ''; }, 5000);
+                        }
+                    } catch (_) {
+                        if (statusEl) statusEl.textContent = 'Command request failed';
+                    }
+                });
             });
         }
 
@@ -2702,6 +2761,10 @@
                 if (spCbs.length > 0) {
                     patch.species = Array.from(spCbs).filter(cb => cb.checked).map(cb => cb.value);
                 }
+                const grimmAutoCb = card.querySelector('.dev-grimm-auto-restart');
+                const grimmAutoTimeout = card.querySelector('.dev-grimm-auto-timeout');
+                if (grimmAutoCb) patch.auto_restart_enabled = Boolean(grimmAutoCb.checked);
+                if (grimmAutoTimeout) patch.auto_restart_timeout = parseInt(grimmAutoTimeout.value || '60', 10);
                 out[key] = patch;
             });
             return { devices: out };

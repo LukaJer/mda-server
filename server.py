@@ -1874,6 +1874,17 @@ def create_app() -> Flask:
                 if "species" in patch and isinstance(patch["species"], list):
                     clean_sp = [str(s).strip() for s in patch["species"] if isinstance(s, str) and str(s).strip()]
                     entry["species"] = clean_sp
+                if dev_key == "Grimm11D":
+                    if "auto_restart_enabled" in patch:
+                        entry["auto_restart_enabled"] = bool(patch["auto_restart_enabled"])
+                    if "auto_restart_timeout" in patch:
+                        try:
+                            val = int(round(float(patch["auto_restart_timeout"])))
+                            if val < 15 or val > 3600:
+                                return jsonify({"error": "Grimm11D auto_restart_timeout must be between 15 and 3600s"}), 400
+                            entry["auto_restart_timeout"] = val
+                        except (TypeError, ValueError):
+                            return jsonify({"error": "Invalid auto_restart_timeout for Grimm11D"}), 400
                 current[dev_key] = entry
             save_devices_config(current)
         _notify_live_update(bump_settings=True)
@@ -1890,6 +1901,36 @@ def create_app() -> Flask:
                 if p not in ports:
                     ports.append(p)
         return jsonify({"ports": ports})
+
+    grimm_cmd_lock = threading.Lock()
+    grimm_cmd_queue: List[str] = []
+
+    @app.post('/api/devices/grimm/command')
+    def api_grimm_command():
+        denied = _require_admin_pin()
+        if denied is not None:
+            return denied
+        payload = request.get_json(silent=True) or {}
+        cmd = str(payload.get("command") or "").strip().upper()
+        if cmd not in ("R", "S", "M"):
+            return jsonify({"error": "command must be 'R' (Run/Restart), 'S' (Stop), or 'M' (Mass mode)"}), 400
+        with grimm_cmd_lock:
+            if len(grimm_cmd_queue) >= 32:
+                grimm_cmd_queue.pop(0)
+            grimm_cmd_queue.append(cmd)
+        labels = {"R": "Run / Restart (R)", "S": "Stop (S)", "M": "Mass Mode (M)"}
+        return jsonify({
+            "ok": True,
+            "command": cmd,
+            "message": f"Queued {labels[cmd]} for Grimm 11-D (will execute on next poll cycle)",
+        })
+
+    @app.get('/api/devices/grimm/commands/poll')
+    def api_grimm_commands_poll():
+        with grimm_cmd_lock:
+            cmds = list(grimm_cmd_queue)
+            grimm_cmd_queue.clear()
+        return jsonify({"commands": cmds})
 
     @app.get('/api/network-scan')
     def api_network_scan():
