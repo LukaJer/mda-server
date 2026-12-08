@@ -847,6 +847,70 @@
             gap: 12px;
         }
         .modal-head h2 { margin: 0; font-size: 1.05rem; }
+        .subtabs-bar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-bottom: 16px;
+            padding: 6px;
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+        }
+        .subtab-btn {
+            border: none;
+            background: transparent;
+            color: var(--muted);
+            font-weight: 600;
+            font-size: 0.86rem;
+            padding: 7px 14px;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: background 0.15s, color 0.15s;
+        }
+        .subtab-btn:hover { background: rgba(2, 132, 199, 0.08); color: var(--text); }
+        .subtab-btn.active { background: var(--accent); color: #ffffff; }
+        .subtab-panel { display: none; }
+        .subtab-panel.active { display: block; }
+        .device-cfg-card {
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 14px;
+            background: rgba(15, 23, 42, 0.015);
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .device-cfg-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+        .device-cfg-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+            gap: 10px;
+            align-items: end;
+        }
+        .species-chip-list {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            align-items: center;
+        }
+        .species-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 10px;
+            border: 1px solid var(--border);
+            border-radius: 999px;
+            background: var(--card);
+            font-size: 0.82rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
     </style>
 </head>
 <body>
@@ -858,7 +922,6 @@
             <div class="header-right">
                 <nav class="tabs-bar" role="tablist">
                     <button type="button" class="tab-btn active" data-tab="dashboard">Dashboard</button>
-                    <button type="button" class="tab-btn" data-tab="diagnostics">Diagnostics</button>
                     <button type="button" class="tab-btn" data-tab="settings">Settings</button>
                 </nav>
                 <div class="pill" title="Server status &amp; LAN IP">
@@ -1086,62 +1149,10 @@
         </section>
         </div> <!-- /#tab-dashboard -->
 
-        <div id="tab-diagnostics" class="tab-panel">
-            <div class="card pin-lock-card" id="diag-pin-gate" style="max-width:420px;margin:24px auto;text-align:center;">
-                <h2 style="justify-content:center;">&#128274; Diagnostics Locked</h2>
-                <p class="subtitle" style="margin-bottom:14px;">Enter the 4-digit PIN to access Diagnostics &amp; Settings.</p>
-                <form class="pin-unlock-form" style="display:flex;flex-direction:column;gap:10px;align-items:center;">
-                    <input type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="one-time-code" class="pin-unlock-input" placeholder="&bull;&bull;&bull;&bull;" required style="max-width:160px;text-align:center;font-size:1.5rem;letter-spacing:0.35em;font-weight:700;">
-                    <button type="submit" class="btn btn-primary" style="min-width:160px;">Unlock</button>
-                    <div class="subtitle pin-unlock-err" style="color:var(--red);min-height:1.2em;"></div>
-                </form>
-            </div>
-            <div id="diag-protected" style="display:none;">
-            <section class="card">
-                <div class="diag-controls" style="justify-content:space-between;">
-                    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-                        <select id="diag-sensor">
-                            <option value="">All sources</option>
-                        </select>
-                        <label class="diag-check">
-                            <input type="checkbox" id="diag-errors-only">
-                            Errors only
-                        </label>
-                    </div>
-                    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-                        <span class="subtitle" id="diag-meta"></span>
-                        <button type="button" class="btn btn-ghost btn-sm" id="diag-clear">Clear</button>
-                    </div>
-                </div>
-                <div class="diag-terminal" id="diag-terminal">Loading logs...</div>
-                <form id="prune-logs-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;justify-content:flex-end;">
-                    <span class="subtitle" id="prune-logs-status"></span>
-                    <label for="prune-logs-days" style="margin:0;font-size:0.8rem;color:var(--muted);">Prune logs older than</label>
-                    <input type="number" id="prune-logs-days" min="1" max="365" value="7" style="width:76px;padding:5px 8px;font-size:0.82rem;">
-                    <span class="subtitle">days</span>
-                    <button type="submit" class="btn btn-ghost btn-sm">Prune Logs</button>
-                </form>
-            </section>
-
-            <section class="card">
-                <div class="diag-controls" style="justify-content:space-between;">
-                    <span style="font-weight:700;font-size:0.95rem;">Shell Terminal</span>
-                    <button type="button" class="btn btn-ghost btn-sm" id="shell-clear">Clear</button>
-                </div>
-                <div class="diag-terminal" id="shell-output" style="height:32vh;">Ready. Type a command below.</div>
-                <form class="shell-form" id="shell-form">
-                    <span class="shell-prompt" id="shell-cwd">$</span>
-                    <input type="text" class="shell-input" id="shell-input" placeholder="e.g. systemctl status mdau_pub.service" autocomplete="off">
-                    <button type="submit" class="btn btn-primary btn-sm">Run</button>
-                </form>
-            </section>
-            </div>
-        </div>
-
         <div id="tab-settings" class="tab-panel">
             <div class="card pin-lock-card" id="settings-pin-gate" style="max-width:420px;margin:24px auto;text-align:center;">
                 <h2 style="justify-content:center;">&#128274; Settings Locked</h2>
-                <p class="subtitle" style="margin-bottom:14px;">Enter the 4-digit PIN to access Diagnostics &amp; Settings.</p>
+                <p class="subtitle" style="margin-bottom:14px;">Enter the 4-digit PIN to access Settings, Devices &amp; Diagnostics.</p>
                 <form class="pin-unlock-form" style="display:flex;flex-direction:column;gap:10px;align-items:center;">
                     <input type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="one-time-code" class="pin-unlock-input" placeholder="&bull;&bull;&bull;&bull;" required style="max-width:160px;text-align:center;font-size:1.5rem;letter-spacing:0.35em;font-weight:700;">
                     <button type="submit" class="btn btn-primary" style="min-width:160px;">Unlock</button>
@@ -1149,55 +1160,14 @@
                 </form>
             </div>
             <div id="settings-protected" style="display:none;">
-            <section class="card">
-                <h2>
-                    <span>Map Settings</span>
-                </h2>
-                <form id="map-settings-form" class="settings-stack">
-                    <div class="settings-two-col">
-                        <div class="settings-group">
-                            <div class="settings-group-title">Default Map Layer</div>
-                            <label for="set-default-layer">Active base layer when opening a campaign map</label>
-                            <select id="set-default-layer" class="settings-select">
-                                <option value="OSM">OSM (Online OpenStreetMap)</option>
-                                <option value="MBTiles">MBTiles (Offline Map — Color)</option>
-                                <option value="MBTilesG">MBTilesG (Offline Map — Grayscale)</option>
-                                <option value="Local">Local (PNG Cache — Color)</option>
-                                <option value="LocalG">LocalG (PNG Cache — Grayscale)</option>
-                            </select>
-                        </div>
+                <nav class="subtabs-bar" role="tablist" aria-label="Settings sections">
+                    <button type="button" class="subtab-btn active" data-subtab="alerts-map">Alerts &amp; Map</button>
+                    <button type="button" class="subtab-btn" data-subtab="devices">Devices</button>
+                    <button type="button" class="subtab-btn" data-subtab="diagnostics">Diagnostics</button>
+                    <button type="button" class="subtab-btn" data-subtab="security">Security</button>
+                </nav>
 
-                        <div class="settings-group">
-                            <div class="settings-group-title">Track Color Palette</div>
-                            <label for="set-color-palette">Color scale used for concentration tracks &amp; legend</label>
-                            <select id="set-color-palette" class="settings-select">
-                                <option value="default">Default (Green &rarr; Yellow &rarr; Red)</option>
-                                <option value="plasma">Plasma (Purple &rarr; Pink &rarr; Yellow)</option>
-                                <option value="turbo">Turbo (Blue &rarr; Cyan &rarr; Orange &rarr; Red)</option>
-                            </select>
-                            <div id="palette-preview" style="height:8px;border-radius:999px;margin-top:8px;border:1px solid var(--border);"></div>
-                        </div>
-                    </div>
-
-                    <div class="settings-group">
-                        <div class="settings-group-title">Offline MBTiles Maps (<code>static/maps/</code>)</div>
-                        <div class="subtitle" style="margin-bottom:8px;">
-                            Drop <code>.mbtiles</code> files into <code>mda-server/static/maps/</code>, select the active map below, and set Default Map Layer to <code>MBTiles</code> or <code>MBTilesG</code>.
-                        </div>
-                        <div id="mbtiles-list" class="settings-stack" style="gap:8px;">
-                            <div class="subtitle">Loading offline maps...</div>
-                        </div>
-                    </div>
-
-                    <div class="settings-actions">
-                        <div class="actions-cell">
-                            <button type="submit" class="btn btn-primary">Save Map Settings</button>
-                            <span class="subtitle" id="settings-save-status"></span>
-                        </div>
-                    </div>
-                </form>
-            </section>
-
+                <div id="subtab-alerts-map" class="subtab-panel active">
             <section class="card">
                 <h2>
                     <span>Concentration Alert Thresholds</span>
@@ -1248,6 +1218,11 @@
                             <label for="set-alerts-merge-radius">Merge nearby map markers (m, 0 = off)</label>
                             <input type="number" id="set-alerts-merge-radius" min="0" max="500" step="1" value="25">
                         </div>
+                    </div>
+
+                    <div class="settings-group">
+                        <div class="settings-group-title">Per-Species Limits</div>
+                        <div id="alert-thresholds-grid" class="alert-thresh-grid"></div>
                     </div>
 
                     <div class="settings-group">
@@ -1336,11 +1311,6 @@
                         </div>
                     </div>
 
-                    <div class="settings-group">
-                        <div class="settings-group-title">Per-Species Limits</div>
-                        <div id="alert-thresholds-grid" class="alert-thresh-grid"></div>
-                    </div>
-
                     <div class="settings-actions">
                         <div class="actions-cell">
                             <button type="submit" class="btn btn-primary">Save Alert Settings</button>
@@ -1350,6 +1320,131 @@
                 </form>
             </section>
 
+            <section class="card">
+                <h2>
+                    <span>Map Settings</span>
+                </h2>
+                <form id="map-settings-form" class="settings-stack">
+                    <div class="settings-two-col">
+                        <div class="settings-group">
+                            <div class="settings-group-title">Default Map Layer</div>
+                            <label for="set-default-layer">Active base layer when opening a campaign map</label>
+                            <select id="set-default-layer" class="settings-select">
+                                <option value="OSM">OSM (Online OpenStreetMap)</option>
+                                <option value="MBTiles">MBTiles (Offline Map — Color)</option>
+                                <option value="MBTilesG">MBTilesG (Offline Map — Grayscale)</option>
+                                <option value="Local">Local (PNG Cache — Color)</option>
+                                <option value="LocalG">LocalG (PNG Cache — Grayscale)</option>
+                            </select>
+                        </div>
+
+                        <div class="settings-group">
+                            <div class="settings-group-title">Track Color Palette</div>
+                            <label for="set-color-palette">Color scale used for concentration tracks &amp; legend</label>
+                            <select id="set-color-palette" class="settings-select">
+                                <option value="default">Default (Green &rarr; Yellow &rarr; Red)</option>
+                                <option value="plasma">Plasma (Purple &rarr; Pink &rarr; Yellow)</option>
+                                <option value="turbo">Turbo (Blue &rarr; Cyan &rarr; Orange &rarr; Red)</option>
+                            </select>
+                            <div id="palette-preview" style="height:8px;border-radius:999px;margin-top:8px;border:1px solid var(--border);"></div>
+                        </div>
+                    </div>
+
+                    <div class="settings-group">
+                        <div class="settings-group-title">Offline MBTiles Maps (<code>static/maps/</code>)</div>
+                        <div class="subtitle" style="margin-bottom:8px;">
+                            Drop <code>.mbtiles</code> files into <code>mda-server/static/maps/</code>, select the active map below, and set Default Map Layer to <code>MBTiles</code> or <code>MBTilesG</code>.
+                        </div>
+                        <div id="mbtiles-list" class="settings-stack" style="gap:8px;">
+                            <div class="subtitle">Loading offline maps...</div>
+                        </div>
+                    </div>
+
+                    <div class="settings-actions">
+                        <div class="actions-cell">
+                            <button type="submit" class="btn btn-primary">Save Map Settings</button>
+                            <span class="subtitle" id="settings-save-status"></span>
+                        </div>
+                    </div>
+                </form>
+            </section>
+                </div> <!-- /#subtab-alerts-map -->
+
+                <div id="subtab-devices" class="subtab-panel">
+            <section class="card">
+                <h2>
+                    <span>Device Configuration (<code>devices.json</code>)</span>
+                    <button type="button" class="btn btn-ghost btn-sm" id="refresh-serial-ports-btn">Refresh Ports</button>
+                </h2>
+                <form id="devices-config-form" class="settings-stack">
+                    <div id="devices-editor-list" class="settings-stack" style="gap:12px;">
+                        <div class="subtitle">Loading devices...</div>
+                    </div>
+                    <div class="settings-actions">
+                        <div class="actions-cell">
+                            <button type="submit" class="btn btn-primary">Save Devices</button>
+                            <button type="button" class="btn btn-success" id="save-restart-pub-btn">Save &amp; Restart Publishers</button>
+                            <span class="subtitle" id="devices-save-status"></span>
+                        </div>
+                    </div>
+                </form>
+            </section>
+
+            <section class="card">
+                <h2>
+                    <span>Service Control (systemd)</span>
+                </h2>
+                <p class="subtitle" style="margin-bottom:12px;">Restart background services after changing <code>devices.json</code> or hardware connections.</p>
+                <div class="actions-cell">
+                    <button type="button" class="btn btn-ghost" id="restart-pub-btn">Restart Publishers</button>
+                    <button type="button" class="btn btn-ghost" id="restart-server-btn">Restart Server</button>
+                    <span class="subtitle" id="service-control-status"></span>
+                </div>
+            </section>
+                </div> <!-- /#subtab-devices -->
+
+                <div id="subtab-diagnostics" class="subtab-panel">
+            <section class="card">
+                <div class="diag-controls" style="justify-content:space-between;">
+                    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+                        <select id="diag-sensor">
+                            <option value="">All sources</option>
+                        </select>
+                        <label class="diag-check">
+                            <input type="checkbox" id="diag-errors-only">
+                            Errors only
+                        </label>
+                    </div>
+                    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+                        <span class="subtitle" id="diag-meta"></span>
+                        <button type="button" class="btn btn-ghost btn-sm" id="diag-clear">Clear</button>
+                    </div>
+                </div>
+                <div class="diag-terminal" id="diag-terminal">Loading logs...</div>
+                <form id="prune-logs-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;justify-content:flex-end;">
+                    <span class="subtitle" id="prune-logs-status"></span>
+                    <label for="prune-logs-days" style="margin:0;font-size:0.8rem;color:var(--muted);">Prune logs older than</label>
+                    <input type="number" id="prune-logs-days" min="1" max="365" value="7" style="width:76px;padding:5px 8px;font-size:0.82rem;">
+                    <span class="subtitle">days</span>
+                    <button type="submit" class="btn btn-ghost btn-sm">Prune Logs</button>
+                </form>
+            </section>
+
+            <section class="card">
+                <div class="diag-controls" style="justify-content:space-between;">
+                    <span style="font-weight:700;font-size:0.95rem;">Shell Terminal</span>
+                    <button type="button" class="btn btn-ghost btn-sm" id="shell-clear">Clear</button>
+                </div>
+                <div class="diag-terminal" id="shell-output" style="height:32vh;">Ready. Type a command below.</div>
+                <form class="shell-form" id="shell-form">
+                    <span class="shell-prompt" id="shell-cwd">$</span>
+                    <input type="text" class="shell-input" id="shell-input" placeholder="e.g. systemctl status mdau_pub.service" autocomplete="off">
+                    <button type="submit" class="btn btn-primary btn-sm">Run</button>
+                </form>
+            </section>
+                </div> <!-- /#subtab-diagnostics -->
+
+                <div id="subtab-security" class="subtab-panel">
             <section class="card">
                 <h2>
                     <span>Security (4-Digit PIN)</span>
@@ -1376,6 +1471,7 @@
                     </div>
                 </form>
             </section>
+                </div> <!-- /#subtab-security -->
             </div>
         </div>
     </div>
@@ -1406,27 +1502,37 @@
     </div>
 
     <script>
-        const DEVICES_CONFIG = {{ devices_config | tojson }};
+        let DEVICES_CONFIG = {{ devices_config | tojson }};
         const SENSOR_THRESHOLDS = {};
-        for (const [key, cfg] of Object.entries(DEVICES_CONFIG)) {
-            SENSOR_THRESHOLDS[key] = {
-                intervalMs: Math.round((cfg.interval || 1.0) * 1000),
-                staleAfter: cfg.stale_after ?? 15,
-                offlineAfter: cfg.offline_after ?? 120,
-            };
-        }
         const IDLE_POLL_MS = 5000;
+        let INSTRUMENTS = [];
+        let GPS_ENABLED = false;
+        let WIND_ENABLED = false;
 
-        const INSTRUMENTS = Object.entries(DEVICES_CONFIG)
-            .filter(([key, cfg]) => cfg.enabled && Array.isArray(cfg.species) && cfg.species.length > 0)
-            .map(([key, cfg]) => ({
-                name: cfg.name || key,
-                sensor: key,
-                subtitle: cfg.subtitle || key,
-                species: cfg.species,
-            }));
-        const GPS_ENABLED = Boolean(DEVICES_CONFIG.GPS && DEVICES_CONFIG.GPS.enabled);
-        const WIND_ENABLED = Boolean(DEVICES_CONFIG.Wind && DEVICES_CONFIG.Wind.enabled);
+        function rebuildDevicesDerivedState(newCfg) {
+            if (newCfg && typeof newCfg === 'object') {
+                DEVICES_CONFIG = newCfg;
+            }
+            for (const k of Object.keys(SENSOR_THRESHOLDS)) delete SENSOR_THRESHOLDS[k];
+            for (const [key, cfg] of Object.entries(DEVICES_CONFIG)) {
+                SENSOR_THRESHOLDS[key] = {
+                    intervalMs: Math.round((cfg.interval || 1.0) * 1000),
+                    staleAfter: cfg.stale_after ?? 15,
+                    offlineAfter: cfg.offline_after ?? 120,
+                };
+            }
+            INSTRUMENTS = Object.entries(DEVICES_CONFIG)
+                .filter(([key, cfg]) => cfg.enabled && Array.isArray(cfg.species) && cfg.species.length > 0)
+                .map(([key, cfg]) => ({
+                    name: cfg.name || key,
+                    sensor: key,
+                    subtitle: cfg.subtitle || key,
+                    species: cfg.species,
+                }));
+            GPS_ENABLED = Boolean(DEVICES_CONFIG.GPS && DEVICES_CONFIG.GPS.enabled);
+            WIND_ENABLED = Boolean(DEVICES_CONFIG.Wind && DEVICES_CONFIG.Wind.enabled);
+        }
+        rebuildDevicesDerivedState(DEVICES_CONFIG);
 
         function resolveStatus(sensor, logEntry, dataAgeSeconds) {
             const { staleAfter, offlineAfter } = SENSOR_THRESHOLDS[sensor] || { staleAfter: 15, offlineAfter: 120 };
@@ -1758,15 +1864,25 @@
         async function refreshSharedSettings() {
             try {
                 const needMaps = adminUnlocked && !mapSettingsDirty;
-                const [sResp, mResp] = await Promise.all([
+                const [sResp, mResp, dResp] = await Promise.all([
                     fetch('/api/settings'),
                     needMaps ? fetch('/api/offline-maps') : Promise.resolve(null),
+                    fetch('/api/devices'),
                 ]);
                 if (sResp.ok) {
                     populateSettingsForm(await sResp.json());
                 }
                 if (mResp && mResp.ok && !mapSettingsDirty) {
                     renderMbtilesList(await mResp.json());
+                }
+                if (dResp && dResp.ok) {
+                    const devData = await dResp.json();
+                    rebuildDevicesDerivedState(devData);
+                    buildTelemetryCards();
+                    if (typeof initTimeseriesControls === 'function') initTimeseriesControls();
+                    if (adminUnlocked && !devicesDirty && typeof renderDevicesEditor === 'function') {
+                        renderDevicesEditor(devData);
+                    }
                 }
             } catch (e) {}
         }
@@ -2107,7 +2223,7 @@
                 stopLiveStream();
             } else {
                 startLiveStream();
-                if (activeTab === 'diagnostics') {
+                if (isDiagnosticsVisible()) {
                     clearTimeout(diagTimer);
                     pollDiagnostics();
                 }
@@ -2118,6 +2234,10 @@
 
         // Tabs & Diagnostics polling
         let activeTab = 'dashboard';
+        let activeSubtab = 'alerts-map';
+        function isDiagnosticsVisible() {
+            return activeTab === 'settings' && activeSubtab === 'diagnostics';
+        }
         let diagTimer = null;
         let lastDiagSensorsKey = null;
 
@@ -2192,11 +2312,15 @@
                     }
                     adminUnlocked = true;
                     syncAdminLockUI();
-                    if (activeTab === 'diagnostics') {
-                        clearTimeout(diagTimer);
-                        pollDiagnostics();
-                    } else if (activeTab === 'settings') {
-                        loadSettingsUI();
+                    if (activeTab === 'settings') {
+                        if (activeSubtab === 'diagnostics') {
+                            clearTimeout(diagTimer);
+                            pollDiagnostics();
+                        } else if (activeSubtab === 'devices') {
+                            loadDevicesUI();
+                        } else {
+                            loadSettingsUI();
+                        }
                     }
                 } catch (err) {
                     if (errEl) errEl.textContent = 'Request failed';
@@ -2265,7 +2389,7 @@
         let latestDiagLogId = 0;
 
         async function pollDiagnostics() {
-            if (!adminUnlocked || document.hidden || activeTab !== 'diagnostics') return;
+            if (!adminUnlocked || document.hidden || !isDiagnosticsVisible()) return;
             const sensor = document.getElementById('diag-sensor').value;
             const errorsOnly = document.getElementById('diag-errors-only').checked ? '1' : '0';
             const params = new URLSearchParams({ limit: '150', errors_only: errorsOnly });
@@ -2281,7 +2405,7 @@
                 }
                 if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
                 const data = await resp.json();
-                if (!adminUnlocked || activeTab !== 'diagnostics') return;
+                if (!adminUnlocked || !isDiagnosticsVisible()) return;
 
                 const sensors = data.sensors || [];
                 const sensorsKey = JSON.stringify(sensors);
@@ -2336,7 +2460,7 @@
                 document.getElementById('diag-terminal').textContent = '[error] failed to fetch /api/logs';
             } finally {
                 clearTimeout(diagTimer);
-                if (adminUnlocked && !document.hidden && activeTab === 'diagnostics') {
+                if (adminUnlocked && !document.hidden && isDiagnosticsVisible()) {
                     diagTimer = setTimeout(pollDiagnostics, 3000);
                 }
             }
@@ -2386,24 +2510,273 @@
                 activeTab = btn.dataset.tab;
                 document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b === btn));
                 document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${activeTab}`));
-                if (activeTab === 'diagnostics') {
-                    clearTimeout(diagTimer);
-                    if (adminUnlocked) {
-                        pollDiagnostics();
-                    } else {
-                        document.querySelector('#diag-pin-gate .pin-unlock-input')?.focus();
-                    }
-                } else {
-                    clearTimeout(diagTimer);
-                }
+                clearTimeout(diagTimer);
                 if (activeTab === 'settings') {
                     if (adminUnlocked) {
-                        loadSettingsUI();
+                        if (activeSubtab === 'diagnostics') pollDiagnostics();
+                        else if (activeSubtab === 'devices') loadDevicesUI();
+                        else loadSettingsUI();
                     } else {
                         document.querySelector('#settings-pin-gate .pin-unlock-input')?.focus();
                     }
                 }
             });
+        });
+
+        document.querySelectorAll('.subtab-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                activeSubtab = btn.dataset.subtab;
+                document.querySelectorAll('.subtab-btn').forEach(b => b.classList.toggle('active', b === btn));
+                document.querySelectorAll('.subtab-panel').forEach(p => p.classList.toggle('active', p.id === `subtab-${activeSubtab}`));
+                clearTimeout(diagTimer);
+                if (!adminUnlocked) return;
+                if (activeSubtab === 'diagnostics') {
+                    pollDiagnostics();
+                } else if (activeSubtab === 'devices') {
+                    loadDevicesUI();
+                } else if (activeSubtab === 'alerts-map') {
+                    loadSettingsUI();
+                }
+            });
+        });
+
+        // --- Devices subtab & Service Control ---
+        const KNOWN_DEVICE_SPECIES = {
+            AC32e: ['NO', 'NO2', 'NOx'],
+            O342e: ['O3'],
+            CO12e: ['CO', 'CO2'],
+            Grimm11D: ['PM10', 'PM4', 'PM2.5', 'PM1'],
+            Picarro: ['CH4', 'CO2', 'H2O'],
+        };
+        let detectedSerialPorts = [];
+        let devicesDirty = false;
+
+        function renderDevicesEditor(cfg) {
+            const listEl = document.getElementById('devices-editor-list');
+            if (!listEl || !cfg || typeof cfg !== 'object') return;
+            const html = Object.entries(cfg).map(([key, dev]) => {
+                const isModbus = typeof dev.host === 'string';
+                const isSerial = !isModbus && typeof dev.port === 'string';
+                const speciesOptions = KNOWN_DEVICE_SPECIES[key] || (Array.isArray(dev.species) ? dev.species : []);
+                const currentSpecies = Array.isArray(dev.species) ? dev.species : [];
+
+                let connFields = '';
+                if (isModbus) {
+                    connFields = `
+                        <div>
+                            <label>Host / IP</label>
+                            <input type="text" class="dev-host" data-dev="${escapeHtml(key)}" value="${escapeHtml(dev.host || '')}">
+                        </div>
+                        <div>
+                            <label>TCP Port</label>
+                            <input type="number" class="dev-tcp-port" data-dev="${escapeHtml(key)}" min="1" max="65535" value="${escapeHtml(String(dev.port ?? 502))}">
+                        </div>`;
+                } else if (isSerial) {
+                    const curPort = dev.port || '';
+                    const portOpts = ['<option value="">-- Select detected port --</option>']
+                        .concat(detectedSerialPorts.map(p => `<option value="${escapeHtml(p)}" ${p === curPort ? 'selected' : ''}>${escapeHtml(p)}</option>`));
+                    connFields = `
+                        <div style="grid-column:span 2;">
+                            <label>Serial Port</label>
+                            <div style="display:flex;flex-direction:column;gap:6px;">
+                                <select class="settings-select dev-serial-select" data-dev="${escapeHtml(key)}">${portOpts.join('')}</select>
+                                <input type="text" class="dev-serial-port" data-dev="${escapeHtml(key)}" value="${escapeHtml(curPort)}" placeholder="/dev/serial/by-id/...">
+                            </div>
+                        </div>`;
+                }
+
+                let speciesHtml = '';
+                if (speciesOptions.length > 0) {
+                    const chips = speciesOptions.map(sp => {
+                        const checked = currentSpecies.includes(sp) ? 'checked' : '';
+                        return `<label class="species-chip"><input type="checkbox" class="dev-species-cb" data-dev="${escapeHtml(key)}" value="${escapeHtml(sp)}" ${checked}>${escapeHtml(sp)}</label>`;
+                    }).join('');
+                    speciesHtml = `
+                        <div>
+                            <label style="display:block;margin-bottom:4px;">Enabled Species</label>
+                            <div class="species-chip-list">${chips}</div>
+                        </div>`;
+                }
+
+                return `
+                    <div class="device-cfg-card" data-dev-card="${escapeHtml(key)}">
+                        <div class="device-cfg-head">
+                            <div>
+                                <strong>${escapeHtml(dev.name || key)}</strong>
+                                <span class="subtitle" style="margin-left:6px;">${escapeHtml(dev.subtitle || key)}</span>
+                            </div>
+                            <label class="toggle-switch" title="Enable ${escapeHtml(key)}">
+                                <input type="checkbox" class="dev-enabled" data-dev="${escapeHtml(key)}" ${dev.enabled ? 'checked' : ''}>
+                                <span class="toggle-slider"></span>
+                            </label>
+                        </div>
+                        <div class="device-cfg-grid">
+                            ${connFields}
+                            <div>
+                                <label>Interval (s)</label>
+                                <input type="number" class="dev-interval" data-dev="${escapeHtml(key)}" min="0.2" max="300" step="0.1" value="${escapeHtml(String(dev.interval ?? 1.0))}">
+                            </div>
+                            <div>
+                                <label>Stale After (s)</label>
+                                <input type="number" class="dev-stale" data-dev="${escapeHtml(key)}" min="1" max="3600" step="1" value="${escapeHtml(String(dev.stale_after ?? 15))}">
+                            </div>
+                            <div>
+                                <label>Offline After (s)</label>
+                                <input type="number" class="dev-offline" data-dev="${escapeHtml(key)}" min="1" max="7200" step="1" value="${escapeHtml(String(dev.offline_after ?? 120))}">
+                            </div>
+                        </div>
+                        ${speciesHtml}
+                    </div>`;
+            }).join('');
+            listEl.innerHTML = html;
+
+            listEl.querySelectorAll('.dev-serial-select').forEach(sel => {
+                sel.addEventListener('change', () => {
+                    const dev = sel.dataset.dev;
+                    const inp = listEl.querySelector(`.dev-serial-port[data-dev="${dev}"]`);
+                    if (inp && sel.value) {
+                        inp.value = sel.value;
+                        devicesDirty = true;
+                    }
+                });
+            });
+            listEl.querySelectorAll('input, select').forEach(el => {
+                el.addEventListener('input', () => { devicesDirty = true; });
+                el.addEventListener('change', () => { devicesDirty = true; });
+            });
+        }
+
+        async function loadDevicesUI() {
+            if (!adminUnlocked) return;
+            try {
+                const [dResp, pResp] = await Promise.all([
+                    fetch('/api/devices'),
+                    fetch('/api/serial-ports'),
+                ]);
+                if (pResp.status === 401) {
+                    adminUnlocked = false;
+                    syncAdminLockUI();
+                    return;
+                }
+                if (pResp.ok) {
+                    const pData = await pResp.json();
+                    detectedSerialPorts = pData.ports || [];
+                }
+                if (dResp.ok) {
+                    const dData = await dResp.json();
+                    devicesDirty = false;
+                    renderDevicesEditor(dData);
+                }
+            } catch (e) {}
+        }
+
+        function collectDevicesPayload() {
+            const listEl = document.getElementById('devices-editor-list');
+            const out = {};
+            if (!listEl) return out;
+            listEl.querySelectorAll('[data-dev-card]').forEach(card => {
+                const key = card.dataset.devCard;
+                if (!key) return;
+                const patch = {
+                    enabled: Boolean(card.querySelector('.dev-enabled')?.checked),
+                    interval: parseFloat(card.querySelector('.dev-interval')?.value || '1'),
+                    stale_after: parseInt(card.querySelector('.dev-stale')?.value || '15', 10),
+                    offline_after: parseInt(card.querySelector('.dev-offline')?.value || '120', 10),
+                };
+                const hostInp = card.querySelector('.dev-host');
+                const tcpPortInp = card.querySelector('.dev-tcp-port');
+                const serialPortInp = card.querySelector('.dev-serial-port');
+                if (hostInp) patch.host = hostInp.value.trim();
+                if (tcpPortInp) patch.port = parseInt(tcpPortInp.value || '502', 10);
+                if (serialPortInp) patch.port = serialPortInp.value.trim();
+                const spCbs = card.querySelectorAll('.dev-species-cb');
+                if (spCbs.length > 0) {
+                    patch.species = Array.from(spCbs).filter(cb => cb.checked).map(cb => cb.value);
+                }
+                out[key] = patch;
+            });
+            return { devices: out };
+        }
+
+        async function saveDevicesConfig(restartPublishersAfter = false) {
+            const statusEl = document.getElementById('devices-save-status');
+            if (statusEl) statusEl.textContent = 'Saving...';
+            try {
+                const resp = await fetch('/api/devices', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(collectDevicesPayload()),
+                });
+                if (resp.status === 401) {
+                    adminUnlocked = false;
+                    syncAdminLockUI();
+                    return;
+                }
+                const data = await resp.json();
+                if (!resp.ok) {
+                    if (statusEl) statusEl.textContent = data.error || `Save failed (HTTP ${resp.status})`;
+                    return;
+                }
+                devicesDirty = false;
+                if (data.devices) {
+                    rebuildDevicesDerivedState(data.devices);
+                    buildTelemetryCards();
+                    if (typeof initTimeseriesControls === 'function') initTimeseriesControls();
+                    renderDevicesEditor(data.devices);
+                }
+                if (restartPublishersAfter) {
+                    if (statusEl) statusEl.textContent = 'Saved! Restarting publishers...';
+                    await restartService('publishers', statusEl);
+                } else {
+                    if (statusEl) {
+                        statusEl.textContent = 'Saved!';
+                        setTimeout(() => { if (statusEl.textContent === 'Saved!') statusEl.textContent = ''; }, 3000);
+                    }
+                }
+            } catch (err) {
+                if (statusEl) statusEl.textContent = 'Failed to save devices';
+            }
+        }
+
+        async function restartService(service, targetStatusEl = null) {
+            const statusEl = targetStatusEl || document.getElementById('service-control-status');
+            if (statusEl) statusEl.textContent = `Restarting ${service}...`;
+            try {
+                const resp = await fetch('/api/service/restart', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ service }),
+                });
+                if (resp.status === 401) {
+                    adminUnlocked = false;
+                    syncAdminLockUI();
+                    return;
+                }
+                const data = await resp.json();
+                if (!resp.ok) {
+                    if (statusEl) statusEl.textContent = data.error || `Restart failed (HTTP ${resp.status})`;
+                    return;
+                }
+                if (statusEl) {
+                    statusEl.textContent = data.message || `Restarted ${service}`;
+                    setTimeout(() => { statusEl.textContent = ''; }, 5000);
+                }
+            } catch (err) {
+                if (statusEl) statusEl.textContent = `Restart request failed`;
+            }
+        }
+
+        document.getElementById('devices-config-form')?.addEventListener('submit', (e) => {
+            e.preventDefault();
+            saveDevicesConfig(false);
+        });
+        document.getElementById('save-restart-pub-btn')?.addEventListener('click', () => saveDevicesConfig(true));
+        document.getElementById('refresh-serial-ports-btn')?.addEventListener('click', () => loadDevicesUI());
+        document.getElementById('restart-pub-btn')?.addEventListener('click', () => restartService('publishers'));
+        document.getElementById('restart-server-btn')?.addEventListener('click', () => {
+            if (confirm('Restart the web server? The page will briefly disconnect.')) {
+                restartService('server');
+            }
         });
 
         // Settings tab logic

@@ -1,6 +1,7 @@
 import bisect
 import csv
 import datetime
+import glob
 import hmac
 import io
 import json
@@ -490,6 +491,24 @@ def load_devices_config() -> dict:
             "GPS": {"enabled": True, "name": "GPS Receiver", "subtitle": "Position & Speed (NMEA)", "interval": 1.0, "stale_after": 15, "offline_after": 120},
             "Wind": {"enabled": True, "name": "Lufft Wind Sensor", "subtitle": "Wind Speed & Direction (UMB)", "interval": 1.0, "stale_after": 15, "offline_after": 120},
         }
+
+
+def save_devices_config(cfg: dict) -> None:
+    """Atomically write devices.json."""
+    target_dir = os.path.dirname(DEVICES_CONFIG_PATH) or "."
+    os.makedirs(target_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".devices_", suffix=".tmp", dir=target_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
+            f.write("\n")
+        os.replace(tmp_path, DEVICES_CONFIG_PATH)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def get_db_config():
@@ -1787,6 +1806,139 @@ def create_app() -> Flask:
     @app.get('/api/settings')
     def api_get_settings():
         return jsonify(public_settings(load_settings()))
+
+    @app.get('/api/devices')
+    def api_get_devices():
+        return jsonify(load_devices_config())
+
+    @app.post('/api/devices')
+    def api_post_devices():
+        denied = _require_admin_pin()
+        if denied is not None:
+            return denied
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "Request must be a JSON object"}), 400
+        updates = payload.get("devices") if "devices" in payload else payload
+        if not isinstance(updates, dict):
+            return jsonify({"error": "devices must be a JSON object"}), 400
+
+        with _settings_lock:
+            current = load_devices_config()
+            for dev_key, patch in updates.items():
+                if dev_key not in current or not isinstance(patch, dict):
+                    continue
+                entry = dict(current[dev_key])
+                if "enabled" in patch:
+                    entry["enabled"] = bool(patch["enabled"])
+                if "host" in patch and "host" in entry:
+                    host_val = str(patch["host"] or "").strip()
+                    if not host_val:
+                        return jsonify({"error": f"{dev_key}: host cannot be empty"}), 400
+                    entry["host"] = host_val
+                if "port" in patch:
+                    if isinstance(entry.get("port"), int):
+                        try:
+                            p_int = int(patch["port"])
+                            if not (1 <= p_int <= 65535):
+                                return jsonify({"error": f"{dev_key}: port must be 1–65535"}), 400
+                            entry["port"] = p_int
+                        except (TypeError, ValueError):
+                            return jsonify({"error": f"{dev_key}: invalid port number"}), 400
+                    else:
+                        entry["port"] = str(patch["port"] or "").strip()
+                if "interval" in patch:
+                    try:
+                        iv = float(patch["interval"])
+                        if not (0.2 <= iv <= 300.0):
+                            return jsonify({"error": f"{dev_key}: interval must be 0.2–300s"}), 400
+                        entry["interval"] = iv
+                    except (TypeError, ValueError):
+                        return jsonify({"error": f"{dev_key}: invalid interval"}), 400
+                if "stale_after" in patch:
+                    try:
+                        sa = int(patch["stale_after"])
+                        if not (1 <= sa <= 3600):
+                            return jsonify({"error": f"{dev_key}: stale_after must be 1–3600s"}), 400
+                        entry["stale_after"] = sa
+                    except (TypeError, ValueError):
+                        return jsonify({"error": f"{dev_key}: invalid stale_after"}), 400
+                if "offline_after" in patch:
+                    try:
+                        oa = int(patch["offline_after"])
+                        if not (1 <= oa <= 7200):
+                            return jsonify({"error": f"{dev_key}: offline_after must be 1–7200s"}), 400
+                        entry["offline_after"] = oa
+                    except (TypeError, ValueError):
+                        return jsonify({"error": f"{dev_key}: invalid offline_after"}), 400
+                if "species" in patch and isinstance(patch["species"], list):
+                    clean_sp = [str(s).strip() for s in patch["species"] if isinstance(s, str) and str(s).strip()]
+                    entry["species"] = clean_sp
+                current[dev_key] = entry
+            save_devices_config(current)
+        _notify_live_update(bump_settings=True)
+        return jsonify({"ok": True, "devices": current})
+
+    @app.get('/api/serial-ports')
+    def api_serial_ports():
+        denied = _require_admin_pin()
+        if denied is not None:
+            return denied
+        ports = []
+        for pattern in ("/dev/serial/by-id/*", "/dev/ttyUSB*", "/dev/ttyACM*"):
+            for p in sorted(glob.glob(pattern)):
+                if p not in ports:
+                    ports.append(p)
+        return jsonify({"ports": ports})
+
+    @app.post('/api/service/restart')
+    def api_service_restart():
+        denied = _require_admin_pin()
+        if denied is not None:
+            return denied
+        payload = request.get_json(silent=True) or {}
+        svc = str(payload.get("service") or "").strip().lower()
+        unit_map = {
+            "publishers": "mdau_pub.service",
+            "server": "mdau_server.service",
+        }
+        unit = unit_map.get(svc)
+        if not unit:
+            return jsonify({"error": "service must be 'publishers' or 'server'"}), 400
+
+        try:
+            chk = subprocess.run(
+                ["systemctl", "list-unit-files", unit],
+                capture_output=True, text=True, timeout=3,
+            )
+            if unit not in (chk.stdout or ""):
+                return jsonify({"error": f"{unit} is not installed on this machine"}), 404
+        except FileNotFoundError:
+            return jsonify({"error": "systemctl is not available on this machine"}), 404
+        except Exception as e:
+            return jsonify({"error": f"Failed to check {unit}: {e}"}), 500
+
+        if svc == "server":
+            def _delayed_restart():
+                time.sleep(0.4)
+                try:
+                    subprocess.run(["sudo", "-n", "systemctl", "restart", unit], timeout=10)
+                except Exception:
+                    pass
+            threading.Thread(target=_delayed_restart, daemon=True).start()
+            return jsonify({"ok": True, "message": f"Restarting {unit}..."})
+
+        try:
+            res = subprocess.run(
+                ["sudo", "-n", "systemctl", "restart", unit],
+                capture_output=True, text=True, timeout=15,
+            )
+            if res.returncode != 0:
+                err = (res.stderr or res.stdout or f"exit {res.returncode}").strip()
+                return jsonify({"error": f"Failed to restart {unit}: {err}"}), 500
+            return jsonify({"ok": True, "message": f"Restarted {unit}"})
+        except Exception as e:
+            return jsonify({"error": f"Failed to restart {unit}: {e}"}), 500
 
     @app.post('/api/settings')
     def api_post_settings():
