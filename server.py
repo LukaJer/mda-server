@@ -2862,10 +2862,20 @@ def create_app() -> Flask:
         base_fname = f"{safe_name}_{start_dt.strftime('%Y-%m-%d_%H-%M')}"
 
         if fmt == 'csv':
+            winds = db.session.execute(
+                db.select(WindMeasurement)
+                .where(WindMeasurement.datetime >= start_dt - buf)
+                .where(WindMeasurement.datetime <= end_dt + buf)
+                .order_by(WindMeasurement.datetime.asc())
+            ).scalars().all()
+            wind_times = [w.datetime for w in winds]
+            static_lat = target.fixed_lat if (target.mode == 'static' and target.fixed_lat is not None) else ''
+            static_lon = target.fixed_lon if (target.mode == 'static' and target.fixed_lon is not None) else ''
+
             def generate_csv():
                 out = io.StringIO()
                 writer = csv.writer(out)
-                writer.writerow(['datetime', 'type', 'concentration', 'unit', 'latitude', 'longitude', 'heading', 'speed'])
+                writer.writerow(['datetime', 'type', 'concentration', 'unit', 'latitude', 'longitude', 'heading', 'speed', 'wind_speed', 'wind_heading'])
                 row_count = 0
                 gases_iter = (
                     db.session.execute(
@@ -2879,15 +2889,18 @@ def create_app() -> Flask:
                 )
                 for g in gases_iter:
                     loc = _nearest_location(g.datetime, loc_times, locs)
+                    wind = _nearest_location(g.datetime, wind_times, winds)
                     writer.writerow([
                         g.datetime.isoformat(),
                         g.type,
                         g.concentration,
                         g.unit,
-                        loc.latitude if loc else '',
-                        loc.longitude if loc else '',
+                        loc.latitude if loc else static_lat,
+                        loc.longitude if loc else static_lon,
                         loc.heading if loc else '',
                         loc.speed if loc else '',
+                        wind.speed if wind else '',
+                        wind.heading if wind else '',
                     ])
                     row_count += 1
                     if row_count % 500 == 0:
@@ -2907,6 +2920,8 @@ def create_app() -> Flask:
                         '',
                         n.latitude,
                         n.longitude,
+                        '',
+                        '',
                         '',
                         '',
                     ])

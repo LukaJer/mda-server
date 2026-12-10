@@ -554,6 +554,63 @@
             display: flex;
             gap: 6px;
             flex-wrap: wrap;
+            align-items: center;
+        }
+        .camp-actions .actions-cell {
+            flex-wrap: nowrap;
+        }
+        .row-menu-btn {
+            min-width: 32px;
+            padding-left: 8px;
+            padding-right: 8px;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+        }
+        .row-menu-panel {
+            position: fixed;
+            z-index: 950;
+            min-width: 150px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+            padding: 5px;
+            display: none;
+            flex-direction: column;
+            gap: 2px;
+        }
+        .row-menu-panel.open {
+            display: flex;
+        }
+        .row-menu-item {
+            display: flex;
+            align-items: center;
+            width: 100%;
+            text-align: left;
+            padding: 7px 10px;
+            border: none;
+            border-radius: 7px;
+            background: transparent;
+            color: var(--text);
+            font-size: 0.84rem;
+            font-weight: 500;
+            text-decoration: none;
+            cursor: pointer;
+            font-family: inherit;
+        }
+        .row-menu-item:hover {
+            background: var(--surface-alt);
+        }
+        .row-menu-item.danger {
+            color: var(--red);
+        }
+        .row-menu-item.danger:hover {
+            background: #fef2f2;
+        }
+        .row-menu-divider {
+            height: 1px;
+            background: var(--border);
+            margin: 4px 2px;
         }
         .badge-live {
             display: inline-block;
@@ -1049,14 +1106,21 @@
                 <h3>
                     <span class="dot {{ 'live' if enable_measurements else 'stale' }}"></span>
                     Active: {{ ac.name or ('Campaign #' ~ ac.id) }}
+                    {% if ac.mode == 'static' %}
+                        <span class="badge" style="margin-left:4px;background:rgba(139,92,246,0.15);color:#7c3aed;">Static</span>
+                    {% endif %}
                     {% if not enable_measurements %}
                         <span class="badge-warn">PAUSED</span>
                     {% endif %}
                 </h3>
-                <p>Started {{ ac.start.strftime('%Y.%m.%d %H:%M:%S') }}{% if ac.author %} &middot; {{ ac.author }}{% endif %}{% if ac.description %} &middot; {{ ac.description }}{% endif %}</p>
+                <p>Started {{ ac.start.strftime('%Y.%m.%d %H:%M:%S') }}{% if ac.mode == 'static' and ac.location_label %} &middot; @ {{ ac.location_label }}{% endif %}{% if ac.author %} &middot; {{ ac.author }}{% endif %}{% if ac.description %} &middot; {{ ac.description }}{% endif %}</p>
             </div>
             <div class="actions-cell">
-                <a class="btn btn-primary" href="/map/{{ ac.id }}">Open Live Map</a>
+                {% if ac.mode == 'static' %}
+                    <button type="button" class="btn btn-primary" onclick="openCampaignChart({{ ac.id }}, {{ (ac.name or ('Campaign #' ~ ac.id)) | tojson | forceescape }})">Open Viewer</button>
+                {% else %}
+                    <a class="btn btn-primary" href="/map/{{ ac.id }}">Open Live Map</a>
+                {% endif %}
                 {% if enable_measurements %}
                     <form action="/enable-measurements/0" method="post" style="margin:0;">
                         <button type="submit" class="btn btn-ghost">Pause Recording</button>
@@ -1224,18 +1288,19 @@
                                         <a class="btn btn-primary btn-sm" href="/map/{{ campaign.id }}">Map</a>
                                         <button type="button" class="btn btn-ghost btn-sm" onclick="openCampaignChart({{ campaign.id }}, {{ (campaign.name or ('Campaign #' ~ campaign.id)) | tojson | forceescape }})">Chart</button>
                                     {% endif %}
-                                    <a class="btn btn-ghost btn-sm" href="/campaign/{{ campaign.id }}/download?format=json">JSON</a>
                                     <a class="btn btn-ghost btn-sm" href="/campaign/{{ campaign.id }}/download?format=csv">CSV</a>
-                                    <button type="button" class="btn btn-ghost btn-sm" onclick="openCampaignLogs({{ campaign.id }}, {{ (campaign.name or ('Campaign #' ~ campaign.id)) | tojson | forceescape }})">Logs</button>
                                     {% if not campaign.end %}
                                     <form action="/campaign/{{ campaign.id }}/stop" method="post" style="margin:0;">
                                         <button type="submit" class="btn btn-danger btn-sm">Stop</button>
                                     </form>
                                     {% endif %}
-                                    <a class="btn btn-ghost btn-sm" href="/campaign/edit/{{ campaign.id }}">Edit</a>
-                                    <form action="/campaign/delete/{{ campaign.id }}" method="post" style="margin:0;" onsubmit="return confirm('Delete this campaign?');">
-                                        <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-                                    </form>
+                                    <button type="button"
+                                        class="btn btn-ghost btn-sm row-menu-btn"
+                                        aria-label="More actions"
+                                        aria-haspopup="menu"
+                                        data-camp-id="{{ campaign.id }}"
+                                        data-camp-name="{{ campaign.name or ('Campaign #' ~ campaign.id) }}"
+                                    >&hellip;</button>
                                 </div>
                             </td>
                         </tr>
@@ -4410,15 +4475,13 @@
             const startMs = (tsZoomStartMs !== null && tsZoomEndMs !== null) ? tsZoomStartMs : fullStartMs;
             const endMs = (tsZoomStartMs !== null && tsZoomEndMs !== null) ? tsZoomEndMs : fullEndMs;
 
-            const hasDual = Boolean(tsSpecies2 && tsPoints2.length);
-            const padL = 58, padR = hasDual ? 58 : 16, padT = 22, padB = 30;
-            const plotW = w - padL - padR;
-            const plotH = h - padT - padB;
-            tsPlotBounds = { padL, padR, padT, padB, plotW, plotH, startMs, endMs, fullStartMs, fullEndMs, w, h };
-
             const visiblePts = tsPoints.filter(p => p.t >= startMs && p.t <= endMs);
+            const vis2 = (tsSpecies2 && tsPoints2.length) ? tsPoints2.filter(p => p.t >= startMs && p.t <= endMs) : [];
+            const dualActive = vis2.length > 0;
 
             if (!visiblePts.length) {
+                const padL = 58, padR = 16, padT = 22, padB = 30;
+                tsPlotBounds = { padL, padR, padT, padB, plotW: w - padL - padR, plotH: h - padT - padB, startMs, endMs, fullStartMs, fullEndMs, w, h };
                 ctx.fillStyle = '#64748b';
                 ctx.font = '13px system-ui, sans-serif';
                 ctx.textAlign = 'center';
@@ -4438,8 +4501,39 @@
             }
             const rawMin = minV, rawMax = maxV, rawMean = sumV / visiblePts.length;
 
-            // Include 0 unless Auto Y is enabled
-            if (!tsAutoScaleY) {
+            let min2Raw = Infinity, max2Raw = -Infinity;
+            let useSharedScale = false;
+            if (dualActive) {
+                for (const p of vis2) {
+                    if (p.v < min2Raw) min2Raw = p.v;
+                    if (p.v > max2Raw) max2Raw = p.v;
+                }
+                const sameUnit = Boolean(tsUnit && tsUnit2 && tsUnit.trim().toLowerCase() === tsUnit2.trim().toLowerCase());
+                if (sameUnit) {
+                    const combMin = Math.min(rawMin, min2Raw);
+                    const combMax = Math.max(rawMax, max2Raw);
+                    const combSpan = Math.max(combMax - combMin, 1e-6);
+                    const span1 = Math.max(rawMax - rawMin, 1e-6);
+                    const span2 = Math.max(max2Raw - min2Raw, 1e-6);
+                    if (Math.min(span1, span2) / combSpan >= 0.12) {
+                        useSharedScale = true;
+                    }
+                }
+            }
+
+            const padL = 58, padR = (dualActive && !useSharedScale) ? 58 : 16, padT = 22, padB = 30;
+            const plotW = w - padL - padR;
+            const plotH = h - padT - padB;
+            tsPlotBounds = { padL, padR, padT, padB, plotW, plotH, startMs, endMs, fullStartMs, fullEndMs, w, h };
+
+            const autoFitY = tsAutoScaleY || dualActive;
+            if (useSharedScale) {
+                minV = Math.min(minV, min2Raw);
+                maxV = Math.max(maxV, max2Raw);
+            }
+
+            // Include 0 only in single-species mode when Auto Y is off
+            if (!autoFitY) {
                 minV = Math.min(minV, 0);
                 maxV = Math.max(maxV, 0);
             }
@@ -4448,16 +4542,19 @@
             const limit = alertOn ? ACTIVE_ALERTS?.thresholds?.[tsSpecies] : null;
 
             if (tsCustomYMax !== null && Number.isFinite(tsCustomYMax)) {
-                if (!tsAutoScaleY) minV = Math.min(minV, 0);
+                if (!autoFitY) minV = Math.min(minV, 0);
                 maxV = tsCustomYMax;
                 if (maxV <= minV) maxV = minV + 0.1;
             } else {
                 if (tsClipP99 && visiblePts.length >= 5) {
-                    const sorted = visiblePts.map(p => p.v).sort((a, b) => a - b);
-                    const p99 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.99))];
-                    maxV = tsAutoScaleY ? Math.max(p99, minV) : Math.max(p99, 0);
+                    const srcVals = useSharedScale
+                        ? visiblePts.map(p => p.v).concat(vis2.map(p => p.v))
+                        : visiblePts.map(p => p.v);
+                    srcVals.sort((a, b) => a - b);
+                    const p99 = srcVals[Math.min(srcVals.length - 1, Math.floor(srcVals.length * 0.99))];
+                    maxV = autoFitY ? Math.max(p99, minV) : Math.max(p99, 0);
                 }
-                if (!tsAutoScaleY && typeof limit === 'number' && Number.isFinite(limit) && limit > 0) {
+                if (!autoFitY && typeof limit === 'number' && Number.isFinite(limit) && limit > 0) {
                     minV = Math.min(minV, limit);
                     if (!tsClipP99) maxV = Math.max(maxV, limit);
                 }
@@ -4482,7 +4579,7 @@
             // Grid lines & Left Y labels
             ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
             ctx.lineWidth = 1;
-            ctx.fillStyle = '#0284c7';
+            ctx.fillStyle = useSharedScale ? '#334155' : '#0284c7';
             ctx.font = '11px system-ui, sans-serif';
             ctx.textAlign = 'right';
             for (let i = 0; i <= 4; i++) {
@@ -4496,9 +4593,9 @@
                 ctx.fillText(fmtY(val), padL - 8, y + 4);
             }
 
-            // Clearly visible Zero Line
+            // Clearly visible Zero Line (single-species mode only)
             const zeroY = yOf(0);
-            if (zeroY >= padT - 1 && zeroY <= padT + plotH + 1) {
+            if (!dualActive && zeroY >= padT - 1 && zeroY <= padT + plotH + 1) {
                 ctx.save();
                 ctx.strokeStyle = 'rgba(71, 85, 105, 0.85)';
                 ctx.lineWidth = 1.6;
@@ -4603,18 +4700,25 @@
             ctx.stroke();
             ctx.restore();
 
-            // Optional 2nd species overlay (Right Y-axis in purple)
-            if (hasDual) {
-                const vis2 = tsPoints2.filter(p => p.t >= startMs && p.t <= endMs);
-                if (vis2.length) {
-                    let min2 = tsAutoScaleY ? Math.min(...vis2.map(p => p.v)) : Math.min(0, ...vis2.map(p => p.v));
-                    let max2 = tsAutoScaleY ? Math.max(...vis2.map(p => p.v)) : Math.max(0, ...vis2.map(p => p.v));
+            // Optional 2nd species overlay (shared left scale when comparable, else independent right Y-axis in purple)
+            if (dualActive) {
+                let min2 = min2Raw, max2 = max2Raw;
+                if (useSharedScale) {
+                    min2 = minV;
+                    max2 = maxV;
+                } else {
+                    if (tsClipP99 && vis2.length >= 5) {
+                        const s2 = vis2.map(p => p.v).sort((a, b) => a - b);
+                        max2 = Math.max(s2[Math.min(s2.length - 1, Math.floor(s2.length * 0.99))], min2);
+                    }
                     if (min2 === max2) { const pad2 = Math.max(Math.abs(min2) * 0.05, 0.1); min2 -= pad2; max2 += pad2; }
                     else { const p2 = (max2 - min2) * 0.08; min2 -= p2; max2 += p2; }
-                    const yOf2 = (v) => padT + (1 - (v - min2) / (max2 - min2)) * plotH;
-                    const ySpan2 = Math.abs(max2 - min2);
-                    const fmtY2 = (val) => ySpan2 < 0.5 ? val.toFixed(3) : (ySpan2 < 5 ? val.toFixed(2) : (Math.abs(val) >= 100 ? val.toFixed(0) : val.toFixed(1)));
+                }
+                const yOf2 = useSharedScale ? yOf : ((v) => padT + (1 - (v - min2) / (max2 - min2)) * plotH);
+                const ySpan2 = Math.abs(max2 - min2);
+                const fmtY2 = (val) => ySpan2 < 0.5 ? val.toFixed(3) : (ySpan2 < 5 ? val.toFixed(2) : (Math.abs(val) >= 100 ? val.toFixed(0) : val.toFixed(1)));
 
+                if (!useSharedScale) {
                     ctx.save();
                     ctx.fillStyle = '#7c3aed';
                     ctx.font = '11px system-ui, sans-serif';
@@ -4625,18 +4729,43 @@
                         const val = max2 - frac * (max2 - min2);
                         ctx.fillText(fmtY2(val), w - padR + 8, y + 4);
                     }
-                    ctx.strokeStyle = '#7c3aed';
-                    ctx.lineWidth = 1.8;
-                    ctx.beginPath();
-                    vis2.forEach((p, idx) => {
-                        const x = xOf(p.t);
-                        const y = yOf2(p.v);
-                        if (idx === 0) ctx.moveTo(x, y);
-                        else ctx.lineTo(x, y);
-                    });
-                    ctx.stroke();
                     ctx.restore();
                 }
+
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(padL, padT, plotW, plotH);
+                ctx.clip();
+                ctx.strokeStyle = '#7c3aed';
+                ctx.lineWidth = 1.8;
+                ctx.beginPath();
+                vis2.forEach((p, idx) => {
+                    const x = xOf(p.t);
+                    const y = yOf2(p.v);
+                    if (idx === 0) ctx.moveTo(x, y);
+                    else ctx.lineTo(x, y);
+                });
+                ctx.stroke();
+                ctx.restore();
+
+                // Compact top-right legend showing both species & scale mode
+                ctx.save();
+                ctx.font = '600 11px system-ui, sans-serif';
+                const lbl1 = tsSpecies;
+                const lbl2 = tsSpecies2 + (useSharedScale ? ' (shared Y)' : ' (right Y)');
+                const w1 = ctx.measureText(lbl1).width;
+                const w2 = ctx.measureText(lbl2).width;
+                const lx = w - padR - w2 - w1 - 38;
+                const ly = padT + 12;
+                ctx.fillStyle = '#0284c7';
+                ctx.beginPath(); ctx.arc(lx, ly - 3, 3.5, 0, Math.PI * 2); ctx.fill();
+                ctx.textAlign = 'left';
+                ctx.fillText(lbl1, lx + 8, ly);
+                const lx2 = lx + 18 + w1;
+                ctx.fillStyle = '#7c3aed';
+                ctx.beginPath(); ctx.arc(lx2, ly - 3, 3.5, 0, Math.PI * 2); ctx.fill();
+                ctx.fillText(lbl2, lx2 + 8, ly);
+                ctx.restore();
             }
 
             const lastPt = visiblePts[visiblePts.length - 1];
@@ -4954,6 +5083,65 @@
 
         buildTelemetryCards();
         startLiveStream();
+
+        // --- Campaigns Row Overflow Menu (...) ---
+        let campRowMenuBtn = null;
+
+        function getCampRowMenu() {
+            return document.getElementById('camp-row-menu');
+        }
+
+        function closeCampRowMenu() {
+            const menu = getCampRowMenu();
+            if (menu) menu.classList.remove('open');
+            campRowMenuBtn = null;
+        }
+
+        document.addEventListener('click', (e) => {
+            const menu = getCampRowMenu();
+            const btn = e.target?.closest ? e.target.closest('.row-menu-btn') : null;
+            if (btn && menu) {
+                e.stopPropagation();
+                if (campRowMenuBtn === btn && menu.classList.contains('open')) {
+                    closeCampRowMenu();
+                    return;
+                }
+                const cid = parseInt(btn.dataset.campId || '0', 10);
+                const cname = btn.dataset.campName || `Campaign #${cid}`;
+                menu.innerHTML = `
+                    <a class="row-menu-item" role="menuitem" href="/campaign/${cid}/download?format=json">Export JSON</a>
+                    <button type="button" class="row-menu-item" role="menuitem" data-action="logs">View Logs</button>
+                    <a class="row-menu-item" role="menuitem" href="/campaign/edit/${cid}">Edit</a>
+                    <div class="row-menu-divider"></div>
+                    <form action="/campaign/delete/${cid}" method="post" style="margin:0;" onsubmit="return confirm('Delete this campaign?');">
+                        <button type="submit" class="row-menu-item danger" role="menuitem">Delete</button>
+                    </form>
+                `;
+                menu.querySelector('[data-action="logs"]')?.addEventListener('click', () => {
+                    closeCampRowMenu();
+                    openCampaignLogs(cid, cname);
+                });
+                menu.classList.add('open');
+                const rect = btn.getBoundingClientRect();
+                const menuW = menu.offsetWidth || 156;
+                const menuH = menu.offsetHeight || 160;
+                const left = Math.min(window.innerWidth - menuW - 8, Math.max(8, rect.right - menuW));
+                const top = (rect.bottom + 6 + menuH <= window.innerHeight - 8)
+                    ? (rect.bottom + 6)
+                    : Math.max(8, rect.top - menuH - 6);
+                menu.style.left = `${left}px`;
+                menu.style.top = `${top}px`;
+                campRowMenuBtn = btn;
+                return;
+            }
+            if (menu && menu.classList.contains('open') && !menu.contains(e.target)) {
+                closeCampRowMenu();
+            }
+        });
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeCampRowMenu(); });
+        window.addEventListener('scroll', closeCampRowMenu, true);
+        window.addEventListener('resize', closeCampRowMenu);
     </script>
+    <div id="camp-row-menu" class="row-menu-panel" role="menu"></div>
 </body>
 </html>
