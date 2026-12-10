@@ -1938,14 +1938,15 @@ def create_app() -> Flask:
         if denied is not None:
             return denied
 
-        if not shutil.which("arp-scan"):
+        arp_bin = shutil.which("arp-scan") or shutil.which("arp-scan", path="/usr/sbin:/sbin:/usr/local/sbin")
+        if not arp_bin:
             return jsonify({"error": "arp-scan is not installed (install with: sudo apt install arp-scan)"}), 500
 
         hosts = []
         arp_err = None
 
         # Try sudo -n arp-scan --localnet first, then arp-scan --localnet
-        for cmd in (["sudo", "-n", "arp-scan", "--localnet"], ["arp-scan", "--localnet"]):
+        for cmd in (["sudo", "-n", arp_bin, "--localnet"], [arp_bin, "--localnet"]):
             try:
                 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
                 if proc.returncode == 0:
