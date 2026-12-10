@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, String
+from sqlalchemy import DateTime, Float, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from models.base_model import db
@@ -13,6 +13,10 @@ class Campaign(db.Model):
     name: Mapped[str] = mapped_column(String, nullable=True)
     author: Mapped[str] = mapped_column(String, nullable=True)
     description: Mapped[str] = mapped_column(String, nullable=True)
+    mode: Mapped[str] = mapped_column(String, nullable=True, default="mobile")
+    location_label: Mapped[str] = mapped_column(String, nullable=True)
+    fixed_lat: Mapped[float] = mapped_column(Float, nullable=True)
+    fixed_lon: Mapped[float] = mapped_column(Float, nullable=True)
 
     @staticmethod
     def create_from_json(json: dict) -> "Campaign":

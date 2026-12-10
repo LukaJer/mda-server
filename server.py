@@ -1063,12 +1063,25 @@ def create_app() -> Flask:
                 span = (max_dt - min_dt).total_seconds() if (min_dt and max_dt) else 0.0
                 if span < 120.0:
                     short_campaigns.add(c.id)
+            sett_pub = public_settings(load_settings())
+            m_rt = dict(sett_pub.get("map", {}))
+            mbtiles_list = _list_mbtiles(m_rt)
+            active_name = m_rt.get("active_mbtiles") or ""
+            active_info = next((x for x in mbtiles_list if x["filename"] == active_name), None)
+            if active_info is None and mbtiles_list:
+                active_info = mbtiles_list[0]
+            m_rt["active_mbtiles_info"] = active_info
+            tiles_root = os.path.join(os.path.dirname(__file__), "static", "tiles")
+            m_rt["has_local_png"] = os.path.isdir(os.path.join(tiles_root, "osm"))
+            m_rt["has_local_gray_png"] = os.path.isdir(os.path.join(tiles_root, "osm_grayscale"))
+
             return render_template(
                 'campaigns.html',
                 campaigns=campaigns,
                 short_campaigns=short_campaigns,
                 devices_config=load_devices_config(),
-                settings=public_settings(load_settings()),
+                settings=sett_pub,
+                map_runtime=m_rt,
                 admin_unlocked=_is_admin_session_valid(),
                 campaigns_version=camp_ver,
                 settings_version=sett_ver,
@@ -1116,7 +1129,30 @@ def create_app() -> Flask:
     @app.post('/campaign/start')
     def campaign_start():
         now = datetime.datetime.now().replace(microsecond=0)
-        name = ApiHelper.get_post_if_set(request.form.get('name')) or f"Campaign {now.strftime('%Y.%m.%d %H:%M')}"
+        mode = (request.form.get('mode') or 'mobile').strip().lower()
+        if mode not in ('mobile', 'static'):
+            mode = 'mobile'
+        location_label = ApiHelper.get_post_if_set(request.form.get('location_label'))
+        fixed_lat = None
+        fixed_lon = None
+        if mode == 'static':
+            raw_lat = (request.form.get('fixed_lat') or '').strip()
+            raw_lon = (request.form.get('fixed_lon') or '').strip()
+            if raw_lat != '' and raw_lon != '':
+                try:
+                    cand_lat = float(raw_lat)
+                    cand_lon = float(raw_lon)
+                    if (
+                        math.isfinite(cand_lat) and math.isfinite(cand_lon)
+                        and -90.0 <= cand_lat <= 90.0 and -180.0 <= cand_lon <= 180.0
+                    ):
+                        fixed_lat = cand_lat
+                        fixed_lon = cand_lon
+                except ValueError:
+                    fixed_lat = None
+                    fixed_lon = None
+        default_prefix = "Static Campaign" if mode == 'static' else "Campaign"
+        name = ApiHelper.get_post_if_set(request.form.get('name')) or f"{default_prefix} {now.strftime('%Y.%m.%d %H:%M')}"
         author = ApiHelper.get_post_if_set(request.form.get('author'))
         description = ApiHelper.get_post_if_set(request.form.get('description'))
 
@@ -1126,13 +1162,18 @@ def create_app() -> Flask:
             name=name,
             author=author,
             description=description,
+            mode=mode,
+            location_label=location_label if mode == 'static' else None,
+            fixed_lat=fixed_lat,
+            fixed_lon=fixed_lon,
         )
         db.session.add(new_campaign)
         db.session.flush()
+        loc_suffix = f" @ {location_label}" if (mode == 'static' and location_label) else ""
         db.session.add(Log(
             datetime=now,
             sensor="Campaign",
-            description=f"Campaign #{new_campaign.id} started: {name}",
+            description=f"Campaign #{new_campaign.id} ({mode}) started: {name}{loc_suffix}",
         ))
         db.session.commit()
         _notify_live_update(bump_campaigns=True)
@@ -1233,20 +1274,69 @@ def create_app() -> Flask:
         species = (request.args.get('type') or '').strip()
         if not species:
             return jsonify({"error": "Missing type parameter"}), 400
-        try:
-            minutes = min(max(int(request.args.get('minutes', 10)), 1), 60)
-        except ValueError:
-            minutes = 10
+        campaign_id_raw = (request.args.get('campaign_id') or '').strip()
         now = datetime.datetime.now()
-        cutoff = now - datetime.timedelta(minutes=minutes)
-        rows = db.session.execute(
-            db.select(GasMeasurement)
-            .where(GasMeasurement.type == species)
-            .where(GasMeasurement.datetime >= cutoff)
-            .order_by(GasMeasurement.datetime.asc())
-        ).scalars().all()
-        if len(rows) > 600:
-            step = max(1, len(rows) // 600)
+        camp_meta = None
+        minutes = 10
+
+        if campaign_id_raw:
+            try:
+                cid = int(campaign_id_raw)
+            except ValueError:
+                return jsonify({"error": "Invalid campaign_id"}), 400
+            camp = db.session.execute(
+                db.select(Campaign).where(Campaign.id == cid)
+            ).scalar()
+            if camp is None:
+                return jsonify({"error": "Campaign not found"}), 404
+            start_dt = camp.start
+            end_dt = camp.end or now
+            camp_meta = {
+                "id": camp.id,
+                "name": camp.name or f"Campaign #{camp.id}",
+                "mode": camp.mode or "mobile",
+                "location_label": camp.location_label,
+                "fixed_lat": camp.fixed_lat,
+                "fixed_lon": camp.fixed_lon,
+                "start": camp.start.isoformat(),
+                "end": camp.end.isoformat() if camp.end else None,
+                "is_live": camp.end is None,
+            }
+            rows = db.session.execute(
+                db.select(GasMeasurement)
+                .where(GasMeasurement.type == species)
+                .where(GasMeasurement.datetime >= start_dt)
+                .where(GasMeasurement.datetime <= end_dt)
+                .order_by(GasMeasurement.datetime.asc())
+            ).scalars().all()
+        else:
+            try:
+                minutes = min(max(int(request.args.get('minutes', 10)), 1), 60)
+            except ValueError:
+                minutes = 10
+            cutoff = now - datetime.timedelta(minutes=minutes)
+            rows = db.session.execute(
+                db.select(GasMeasurement)
+                .where(GasMeasurement.type == species)
+                .where(GasMeasurement.datetime >= cutoff)
+                .order_by(GasMeasurement.datetime.asc())
+            ).scalars().all()
+
+        # Estimate readout / sampling interval (median delta in seconds) before downsampling
+        interval_s = None
+        if len(rows) >= 2:
+            deltas = []
+            for i in range(1, min(len(rows), 200)):
+                dt = (rows[i].datetime - rows[i - 1].datetime).total_seconds()
+                if dt > 0:
+                    deltas.append(dt)
+            if deltas:
+                deltas.sort()
+                interval_s = round(deltas[len(deltas) // 2], 1)
+
+        unit = rows[-1].unit if rows else ""
+        if len(rows) > 800:
+            step = max(1, len(rows) // 800)
             rows = rows[::step]
         points = []
         for r in rows:
@@ -1256,7 +1346,150 @@ def create_app() -> Flask:
                     "datetime": r.datetime.isoformat(),
                     "concentration": val,
                 })
-        return jsonify({"type": species, "minutes": minutes, "points": points})
+        return jsonify({
+            "type": species,
+            "unit": unit,
+            "minutes": minutes,
+            "interval_s": interval_s,
+            "campaign": camp_meta,
+            "points": points,
+        })
+
+    @app.get('/api/campaign/<int:campaign_id>/summary')
+    def api_campaign_summary(campaign_id: int):
+        camp = db.session.execute(
+            db.select(Campaign).where(Campaign.id == campaign_id)
+        ).scalar()
+        if camp is None:
+            return jsonify({"error": "Campaign not found"}), 404
+
+        now = datetime.datetime.now()
+        start_dt = camp.start
+        end_dt = camp.end or now
+        duration_s = max(0, int((end_dt - start_dt).total_seconds()))
+
+        # Per-species stats
+        alerts_cfg = load_settings().get("alerts", {})
+        thresholds = alerts_cfg.get("thresholds", {}) if isinstance(alerts_cfg, dict) else {}
+
+        gas_rows = db.session.execute(
+            db.select(GasMeasurement.type, GasMeasurement.unit, GasMeasurement.datetime, GasMeasurement.concentration)
+            .where(GasMeasurement.datetime >= start_dt)
+            .where(GasMeasurement.datetime <= end_dt)
+            .order_by(GasMeasurement.datetime.asc())
+        ).all()
+
+        by_species = {}
+        for sp_type, sp_unit, dt_val, conc in gas_rows:
+            val = _finite_float(conc)
+            if val is None or not sp_type:
+                continue
+            bucket = by_species.get(sp_type)
+            if bucket is None:
+                bucket = {"unit": sp_unit or "", "vals": [], "dts": []}
+                by_species[sp_type] = bucket
+            elif sp_unit:
+                bucket["unit"] = sp_unit
+            bucket["vals"].append(val)
+            bucket["dts"].append(dt_val)
+
+        species_stats = []
+        for sp_type, bucket in by_species.items():
+            vals = bucket["vals"]
+            dts = bucket["dts"]
+            arr = np.array(vals, dtype=float)
+            interval_s = None
+            if len(dts) >= 2:
+                deltas = []
+                for i in range(1, min(len(dts), 200)):
+                    d = (dts[i] - dts[i - 1]).total_seconds()
+                    if d > 0:
+                        deltas.append(d)
+                if deltas:
+                    deltas.sort()
+                    interval_s = round(deltas[len(deltas) // 2], 1)
+            thr = thresholds.get(sp_type)
+            exceedances = 0
+            if isinstance(thr, (int, float)) and math.isfinite(thr) and thr > 0:
+                exceedances = int(np.sum(arr > thr))
+            species_stats.append({
+                "type": sp_type,
+                "unit": bucket["unit"],
+                "count": int(len(vals)),
+                "min": float(np.min(arr)),
+                "mean": float(np.mean(arr)),
+                "p95": float(np.percentile(arr, 95)),
+                "max": float(np.max(arr)),
+                "exceedances": exceedances,
+                "threshold": thr if isinstance(thr, (int, float)) else None,
+                "interval_s": interval_s,
+            })
+
+        # GPS track & distance/speed (skipped for static campaigns)
+        if (camp.mode or "mobile") == "static":
+            distance_km = 0.0
+            avg_speed_kmh = 0.0
+            track = []
+        else:
+            loc_rows = db.session.execute(
+                db.select(LocationMeasurement)
+                .where(LocationMeasurement.datetime >= start_dt)
+                .where(LocationMeasurement.datetime <= end_dt)
+                .order_by(LocationMeasurement.datetime.asc())
+            ).scalars().all()
+            clean_locs = Interpolator.filter_plausible_locations(loc_rows)
+
+            distance_m = 0.0
+            for i in range(1, len(clean_locs)):
+                lat1, lon1 = math.radians(clean_locs[i - 1].latitude), math.radians(clean_locs[i - 1].longitude)
+                lat2, lon2 = math.radians(clean_locs[i].latitude), math.radians(clean_locs[i].longitude)
+                dlat = lat2 - lat1
+                dlon = lon2 - lon1
+                a = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+                c = 2 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+                distance_m += 6371000.0 * c
+
+            distance_km = round(distance_m / 1000.0, 2) if clean_locs else 0.0
+            avg_speed_kmh = round(distance_km / (duration_s / 3600.0), 1) if (duration_s > 0 and distance_km > 0) else 0.0
+
+            track_locs = clean_locs
+            if len(track_locs) > 1200:
+                step = max(1, len(track_locs) // 1200)
+                track_locs = track_locs[::step]
+            track = [
+                {
+                    "t": r.datetime.isoformat(),
+                    "lat": float(r.latitude),
+                    "lon": float(r.longitude),
+                }
+                for r in track_locs
+            ]
+
+        notes = db.session.execute(
+            db.select(CampaignNote)
+            .where(CampaignNote.campaign_id == campaign_id)
+            .order_by(CampaignNote.datetime.asc(), CampaignNote.id.asc())
+        ).scalars().all()
+
+        return jsonify({
+            "campaign": {
+                "id": camp.id,
+                "name": camp.name or f"Campaign #{camp.id}",
+                "mode": camp.mode or "mobile",
+                "location_label": camp.location_label,
+                "fixed_lat": camp.fixed_lat,
+                "fixed_lon": camp.fixed_lon,
+                "start": camp.start.isoformat(),
+                "end": camp.end.isoformat() if camp.end else None,
+                "is_live": camp.end is None,
+                "duration_s": duration_s,
+            },
+            "distance_km": distance_km,
+            "avg_speed_kmh": avg_speed_kmh,
+            "species_stats": species_stats,
+            "track": track,
+            "notes": [n.serialize() for n in notes],
+        })
 
     @app.get('/api/campaign/<int:campaign_id>/notes')
     def api_campaign_notes_list(campaign_id: int):
@@ -2036,12 +2269,16 @@ def create_app() -> Flask:
 
     @app.post('/api/settings')
     def api_post_settings():
-        denied = _require_admin_pin()
-        if denied is not None:
-            return denied
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return {"error": "Request must be a JSON object"}, 400
+        # Alert threshold/action updates are accessible from the PIN-free Alerts tab;
+        # all other settings (e.g. map) still require the admin PIN.
+        non_alert_keys = [k for k in payload.keys() if k != "alerts"]
+        if non_alert_keys or "alerts" not in payload:
+            denied = _require_admin_pin()
+            if denied is not None:
+                return denied
 
         with _settings_lock:
             current = load_settings()
@@ -2917,6 +3154,18 @@ def create_app() -> Flask:
                 cursor.execute("PRAGMA temp_store=MEMORY;")
                 cursor.close()
         db.create_all()
+        # Safe schema migration for existing SQLite DBs (Static Campaign Mode columns)
+        existing_camp_cols = {
+            row[1] for row in db.session.execute(db.text("PRAGMA table_info(campaign)")).fetchall()
+        }
+        for col_name, col_ddl in (
+            ("mode", "TEXT DEFAULT 'mobile'"),
+            ("location_label", "TEXT"),
+            ("fixed_lat", "REAL"),
+            ("fixed_lon", "REAL"),
+        ):
+            if col_name not in existing_camp_cols:
+                db.session.execute(db.text(f"ALTER TABLE campaign ADD COLUMN {col_name} {col_ddl}"))
         for tbl in ('gas_measurement', 'location_measurement', 'wind_measurement', 'log'):
             db.session.execute(db.text(f"CREATE INDEX IF NOT EXISTS ix_{tbl}_datetime ON {tbl} (datetime)"))
         db.session.execute(db.text("CREATE INDEX IF NOT EXISTS ix_gas_measurement_type_datetime ON gas_measurement (type, datetime)"))
