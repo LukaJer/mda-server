@@ -1,0 +1,199 @@
+        <div id="tab-settings" class="tab-panel">
+            <div class="card pin-lock-card" id="settings-pin-gate" style="max-width:420px;margin:24px auto;text-align:center;">
+                <h2 style="justify-content:center;">&#128274; Settings Locked</h2>
+                <p class="subtitle" style="margin-bottom:14px;">Enter the 4-digit PIN to access Settings, Devices &amp; Diagnostics.</p>
+                <form class="pin-unlock-form" style="display:flex;flex-direction:column;gap:10px;align-items:center;">
+                    <input type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="one-time-code" class="pin-unlock-input" placeholder="&bull;&bull;&bull;&bull;" required style="max-width:160px;text-align:center;font-size:1.5rem;letter-spacing:0.35em;font-weight:700;">
+                    <button type="submit" class="btn btn-primary" style="min-width:160px;">Unlock</button>
+                    <div class="subtitle pin-unlock-err" style="color:var(--red);min-height:1.2em;"></div>
+                </form>
+            </div>
+            <div id="settings-protected" style="display:none;">
+                <nav class="subtabs-bar" role="tablist" aria-label="Settings sections">
+                    <button type="button" class="subtab-btn active" data-subtab="alerts-map">Map</button>
+                    <button type="button" class="subtab-btn" data-subtab="devices">Devices</button>
+                    <button type="button" class="subtab-btn" data-subtab="diagnostics">Diagnostics</button>
+                    <button type="button" class="subtab-btn" data-subtab="security">Security</button>
+                </nav>
+
+                <div id="subtab-alerts-map" class="subtab-panel active">
+            <section class="card">
+                <h2>
+                    <span>Map Settings</span>
+                </h2>
+                <form id="map-settings-form" class="settings-stack">
+                    <div class="settings-two-col">
+                        <div class="settings-group">
+                            <div class="settings-group-title">Default Map Layer</div>
+                            <label for="set-default-layer">Active base layer when opening a campaign map</label>
+                            <select id="set-default-layer" class="settings-select">
+                                <option value="OSM">OSM (Online OpenStreetMap)</option>
+                                <option value="MBTiles">MBTiles (Offline Map — Color)</option>
+                                <option value="MBTilesG">MBTilesG (Offline Map — Grayscale)</option>
+                                <option value="Local">Local (PNG Cache — Color)</option>
+                                <option value="LocalG">LocalG (PNG Cache — Grayscale)</option>
+                            </select>
+                        </div>
+
+                        <div class="settings-group">
+                            <div class="settings-group-title">Track Color Palette</div>
+                            <label for="set-color-palette">Color scale used for concentration tracks &amp; legend</label>
+                            <select id="set-color-palette" class="settings-select">
+                                <option value="default">Default (Green &rarr; Yellow &rarr; Red)</option>
+                                <option value="plasma">Plasma (Purple &rarr; Pink &rarr; Yellow)</option>
+                                <option value="turbo">Turbo (Blue &rarr; Cyan &rarr; Orange &rarr; Red)</option>
+                            </select>
+                            <div id="palette-preview" style="height:8px;border-radius:999px;margin-top:8px;border:1px solid var(--border);"></div>
+                        </div>
+                    </div>
+
+                    <div class="settings-group">
+                        <div class="settings-group-title">Offline MBTiles Maps (<code>static/maps/</code>)</div>
+                        <div class="subtitle" style="margin-bottom:8px;">
+                            Drop <code>.mbtiles</code> files into <code>mda-server/static/maps/</code>, select the active map below, and set Default Map Layer to <code>MBTiles</code> or <code>MBTilesG</code>.
+                        </div>
+                        <div id="mbtiles-list" class="settings-stack" style="gap:8px;">
+                            <div class="subtitle">Loading offline maps...</div>
+                        </div>
+                    </div>
+
+                    <div class="settings-actions">
+                        <div class="actions-cell">
+                            <button type="submit" class="btn btn-primary">Save Map Settings</button>
+                            <span class="subtitle" id="settings-save-status"></span>
+                        </div>
+                    </div>
+                </form>
+            </section>
+                </div> <!-- /#subtab-alerts-map -->
+
+                <div id="subtab-devices" class="subtab-panel">
+            <section class="card">
+                <h2>
+                    <span>Dashboard Display</span>
+                    <span class="subtitle" id="dash-display-save-status"></span>
+                </h2>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;">
+                    <div>
+                        <div style="font-weight:600;font-size:0.9rem;">Show last value greyed out when offline or in error</div>
+                        <div class="subtitle" style="font-size:0.8rem;">Keep the last received reading dimmed on the Dashboard instead of <code>--</code> when an instrument disconnects, warms up, enters standby, or alarms.</div>
+                    </div>
+                    <label class="toggle-switch" title="Show last value greyed out when instrument is offline or in error">
+                        <input type="checkbox" id="setting-show-stale-values" {{ 'checked' if settings is defined and settings.dashboard is defined and settings.dashboard.show_stale_values else '' }}>
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+            </section>
+
+            <section class="card">
+                <h2>
+                    <span>Device Configuration (<code>devices.json</code>)</span>
+                    <button type="button" class="btn btn-ghost btn-sm" id="refresh-serial-ports-btn">Refresh Ports</button>
+                </h2>
+                <form id="devices-config-form" class="settings-stack">
+                    <div id="devices-editor-list" class="settings-stack" style="gap:12px;">
+                        <div class="subtitle">Loading devices...</div>
+                    </div>
+                    <div class="settings-actions">
+                        <div class="actions-cell">
+                            <button type="submit" class="btn btn-primary">Save Devices</button>
+                            <button type="button" class="btn btn-success" id="save-restart-pub-btn">Save &amp; Restart Publishers</button>
+                            <span class="subtitle" id="devices-save-status"></span>
+                        </div>
+                    </div>
+                </form>
+            </section>
+
+            <section class="card">
+                <h2>
+                    <span>Network Scanner (<code>arp-scan --localnet</code>)</span>
+                    <button type="button" class="btn btn-primary btn-sm" id="network-scan-btn">Scan Network</button>
+                </h2>
+                <p class="subtitle" id="network-scan-status" style="margin-bottom:10px;">Discover devices on the local network (e.g. Modbus/TCP analyzers) to find their IP addresses.</p>
+                <div id="network-scan-results"></div>
+            </section>
+
+            <section class="card">
+                <h2>
+                    <span>Service Control (systemd)</span>
+                </h2>
+                <p class="subtitle" style="margin-bottom:12px;">Restart background services after changing <code>devices.json</code> or hardware connections.</p>
+                <div class="actions-cell">
+                    <button type="button" class="btn btn-ghost" id="restart-pub-btn">Restart Publishers</button>
+                    <button type="button" class="btn btn-ghost" id="restart-server-btn">Restart Server</button>
+                    <span class="subtitle" id="service-control-status"></span>
+                </div>
+            </section>
+                </div> <!-- /#subtab-devices -->
+
+                <div id="subtab-diagnostics" class="subtab-panel">
+            <section class="card">
+                <div class="diag-controls" style="justify-content:space-between;">
+                    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+                        <select id="diag-sensor">
+                            <option value="">All sources</option>
+                        </select>
+                        <label class="diag-check">
+                            <input type="checkbox" id="diag-errors-only">
+                            Errors only
+                        </label>
+                    </div>
+                    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+                        <span class="subtitle" id="diag-meta"></span>
+                        <button type="button" class="btn btn-ghost btn-sm" id="diag-clear">Clear</button>
+                    </div>
+                </div>
+                <div class="diag-terminal" id="diag-terminal">Loading logs...</div>
+                <form id="prune-logs-form" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;justify-content:flex-end;">
+                    <span class="subtitle" id="prune-logs-status"></span>
+                    <label for="prune-logs-days" style="margin:0;font-size:0.8rem;color:var(--muted);">Prune logs older than</label>
+                    <input type="number" id="prune-logs-days" min="1" max="365" value="7" style="width:76px;padding:5px 8px;font-size:0.82rem;">
+                    <span class="subtitle">days</span>
+                    <button type="submit" class="btn btn-ghost btn-sm">Prune Logs</button>
+                </form>
+            </section>
+
+            <section class="card">
+                <div class="diag-controls" style="justify-content:space-between;">
+                    <span style="font-weight:700;font-size:0.95rem;">Shell Terminal</span>
+                    <button type="button" class="btn btn-ghost btn-sm" id="shell-clear">Clear</button>
+                </div>
+                <div class="diag-terminal" id="shell-output" style="height:32vh;">Ready. Type a command below.</div>
+                <form class="shell-form" id="shell-form">
+                    <span class="shell-prompt" id="shell-cwd">$</span>
+                    <input type="text" class="shell-input" id="shell-input" placeholder="e.g. systemctl status mdau_pub.service" autocomplete="off">
+                    <button type="submit" class="btn btn-primary btn-sm">Run</button>
+                </form>
+            </section>
+                </div> <!-- /#subtab-diagnostics -->
+
+                <div id="subtab-security" class="subtab-panel">
+            <section class="card">
+                <h2>
+                    <span>Security (4-Digit PIN)</span>
+                </h2>
+                <form id="pin-settings-form" class="settings-stack">
+                    <div class="form-row">
+                        <div>
+                            <label for="set-current-pin">Current PIN</label>
+                            <input type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" id="set-current-pin" placeholder="&bull;&bull;&bull;&bull;" autocomplete="off" required>
+                        </div>
+                        <div>
+                            <label for="set-new-pin">New 4-Digit PIN</label>
+                            <input type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" id="set-new-pin" placeholder="&bull;&bull;&bull;&bull;" autocomplete="off" required>
+                        </div>
+                        <div>
+                            <label for="set-confirm-pin">Confirm PIN</label>
+                            <input type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" id="set-confirm-pin" placeholder="&bull;&bull;&bull;&bull;" autocomplete="off" required>
+                        </div>
+                        <div class="actions-cell">
+                            <button type="submit" class="btn btn-primary">Update PIN</button>
+                            <button type="button" class="btn btn-ghost" id="admin-lock-btn">Lock Now</button>
+                            <span class="subtitle" id="pin-save-status"></span>
+                        </div>
+                    </div>
+                </form>
+            </section>
+                </div> <!-- /#subtab-security -->
+            </div>
+        </div>

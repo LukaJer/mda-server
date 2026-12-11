@@ -1,0 +1,153 @@
+        <div id="tab-alerts" class="tab-panel">
+            <section class="card">
+                <h2>
+                    <span>Concentration Alert Thresholds</span>
+                </h2>
+                <form id="alert-settings-form" class="settings-stack">
+                    <div class="settings-group">
+                        <div class="settings-group-title">Trigger Condition</div>
+                        <div class="alert-action-row" style="margin-bottom:12px;">
+                            <div>
+                                <strong>Enable Alerts</strong>
+                                <small>Monitor thresholds on Dashboard &amp; Live Map</small>
+                            </div>
+                            <label class="toggle-switch">
+                                <input type="checkbox" id="set-alerts-enabled">
+                                <span class="toggle-slider"></span>
+                            </label>
+                        </div>
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(220px, 1fr));gap:12px;align-items:end;">
+                            <div>
+                                <label for="set-alerts-trigger-mode">Condition Type</label>
+                                <select id="set-alerts-trigger-mode" class="settings-select">
+                                    <option value="count">Consecutive readings</option>
+                                    <option value="duration">Time duration (seconds)</option>
+                                </select>
+                            </div>
+                            <div id="wrap-alerts-count" style="display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:end;grid-column:span 2;">
+                                <div>
+                                    <label for="set-alerts-consecutive">Readings above limit</label>
+                                    <input type="number" id="set-alerts-consecutive" min="1" max="100" step="1" value="3">
+                                </div>
+                                <div>
+                                    <label for="set-alerts-recovery-count">Cooldown readings below limit</label>
+                                    <input type="number" id="set-alerts-recovery-count" min="1" max="100" step="1" value="3">
+                                </div>
+                            </div>
+                            <div id="wrap-alerts-duration" style="display:none;grid-template-columns:1fr 1fr;gap:12px;align-items:end;grid-column:span 2;">
+                                <div>
+                                    <label for="set-alerts-duration">Seconds above limit</label>
+                                    <input type="number" id="set-alerts-duration" min="1" max="3600" step="1" value="10">
+                                </div>
+                                <div>
+                                    <label for="set-alerts-recovery-seconds">Cooldown seconds below limit</label>
+                                    <input type="number" id="set-alerts-recovery-seconds" min="1" max="3600" step="1" value="5">
+                                </div>
+                            </div>
+                        </div>
+                        <div style="margin-top:12px;max-width:260px;">
+                            <label for="set-alerts-merge-radius">Merge nearby map markers (m, 0 = off)</label>
+                            <input type="number" id="set-alerts-merge-radius" min="0" max="500" step="1" value="25">
+                        </div>
+                    </div>
+
+                    <div class="settings-group">
+                        <div class="settings-group-title">Per-Species Limits</div>
+                        <div id="alert-thresholds-grid" class="alert-thresh-grid"></div>
+                    </div>
+
+                    <div class="settings-group">
+                        <div class="settings-group-title">Alert Actions</div>
+                        <div class="alert-action-matrix-head">
+                            <div>Action</div>
+                            <div style="text-align:center;">Map</div>
+                            <div style="text-align:center;">Dashboard</div>
+                        </div>
+                        <div class="alert-action-list">
+                            <div class="alert-action-matrix-row">
+                                <div>
+                                    <strong>Show alert banner</strong>
+                                    <small>Top floating banner with active species &amp; value</small>
+                                </div>
+                                <div class="alert-action-col">&mdash;</div>
+                                <div class="alert-action-col">
+                                    <label class="toggle-switch" title="Dashboard: Show alert banner">
+                                        <input type="checkbox" id="set-dash-action-banner" checked>
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="alert-action-matrix-row">
+                                <div>
+                                    <strong>Show viewport border</strong>
+                                    <small>Red frame around the viewport when an alert is active</small>
+                                </div>
+                                <div class="alert-action-col">
+                                    <label class="toggle-switch" title="Map: Flash map border">
+                                        <input type="checkbox" id="set-action-border" checked>
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                                <div class="alert-action-col">
+                                    <label class="toggle-switch" title="Dashboard: Show dashboard border">
+                                        <input type="checkbox" id="set-dash-action-border">
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="alert-action-matrix-row">
+                                <div>
+                                    <strong>Highlight instrument cards</strong>
+                                    <small>Red border &amp; background on triggered Dashboard cards</small>
+                                </div>
+                                <div class="alert-action-col">&mdash;</div>
+                                <div class="alert-action-col">
+                                    <label class="toggle-switch" title="Dashboard: Highlight instrument cards">
+                                        <input type="checkbox" id="set-dash-action-cards" checked>
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="alert-action-matrix-row">
+                                <div>
+                                    <strong>Auto-jump to alert</strong>
+                                    <small>Pan map to the triggering location once</small>
+                                </div>
+                                <div class="alert-action-col">
+                                    <label class="toggle-switch" title="Map: Auto-jump to alert">
+                                        <input type="checkbox" id="set-action-jump">
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                                <div class="alert-action-col">&mdash;</div>
+                            </div>
+                            <div class="alert-action-matrix-row">
+                                <div>
+                                    <strong>Play alert sound</strong>
+                                    <small>Audio beep when an alert triggers</small>
+                                </div>
+                                <div class="alert-action-col">
+                                    <label class="toggle-switch" title="Map: Play alert sound">
+                                        <input type="checkbox" id="set-action-sound">
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                                <div class="alert-action-col">
+                                    <label class="toggle-switch" title="Dashboard: Play alert sound">
+                                        <input type="checkbox" id="set-dash-action-sound">
+                                        <span class="toggle-slider"></span>
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="settings-actions">
+                        <div class="actions-cell">
+                            <button type="submit" class="btn btn-primary">Save Alert Settings</button>
+                            <span class="subtitle" id="alerts-save-status"></span>
+                        </div>
+                    </div>
+                </form>
+            </section>
+        </div> <!-- /#tab-alerts -->

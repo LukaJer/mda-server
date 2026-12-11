@@ -1,0 +1,236 @@
+        <div id="tab-dashboard" class="tab-panel active">
+
+        {% if recovered_campaigns %}
+        <div class="card" id="recovered-campaigns-banner" style="border-color: rgba(217, 119, 6, 0.55); background: #fffbeb; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; gap: 12px;">
+            <div style="font-size: 0.88rem; color: #92400e;">
+                <strong>&#9888; Recovered {{ recovered_campaigns | length }} interrupted campaign{{ '' if (recovered_campaigns | length) == 1 else 's' }} on boot:</strong>
+                {% for rc in recovered_campaigns %}
+                    {{ rc.name }} (closed at {{ rc.closed_at }}){% if not loop.last %}, {% endif %}
+                {% endfor %}
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('recovered-campaigns-banner').style.display='none'; fetch('/api/recovered-campaigns/dismiss', { method: 'POST' }).catch(() => {});">Dismiss</button>
+        </div>
+        {% endif %}
+
+        {% if storage is defined and storage.low_disk %}
+        <div class="card" id="low-disk-warning" style="border-color: rgba(220, 38, 38, 0.55); background: #fef2f2; padding: 12px 16px; color: #991b1b; font-size: 0.88rem; font-weight: 600;">
+            &#9888; Low disk space: {{ storage.free_gb }} GB free ({{ storage.free_pct }}% remaining). Export older campaigns or prune old logs in Diagnostics.
+        </div>
+        {% endif %}
+
+        <!-- Active Campaign Banner (if any campaign has no end time) -->
+        <div id="active-campaigns-container">
+        {% set active_campaigns = campaigns | selectattr('end', 'none') | list %}
+        {% for ac in active_campaigns %}
+        <div class="card active-banner" {% if not enable_measurements %}style="border-color: rgba(217, 119, 6, 0.55); background: linear-gradient(135deg, rgba(217, 119, 6, 0.08), var(--surface));"{% endif %}>
+            <div class="active-info">
+                <h3>
+                    <span class="dot {{ 'live' if enable_measurements else 'stale' }}"></span>
+                    Active: {{ ac.name or ('Campaign #' ~ ac.id) }}
+                    {% if ac.mode == 'static' %}
+                        <span class="badge" style="margin-left:4px;background:rgba(139,92,246,0.15);color:#7c3aed;">Static</span>
+                    {% endif %}
+                    {% if not enable_measurements %}
+                        <span class="badge-warn">PAUSED</span>
+                    {% endif %}
+                </h3>
+                <p>Started {{ ac.start.strftime('%Y.%m.%d %H:%M:%S') }}{% if ac.mode == 'static' and ac.location_label %} &middot; @ {{ ac.location_label }}{% endif %}{% if ac.author %} &middot; {{ ac.author }}{% endif %}{% if ac.description %} &middot; {{ ac.description }}{% endif %}</p>
+            </div>
+            <div class="actions-cell">
+                {% if ac.mode == 'static' %}
+                    <button type="button" class="btn btn-primary" onclick="openCampaignChart({{ ac.id }}, {{ (ac.name or ('Campaign #' ~ ac.id)) | tojson | forceescape }})">Open Viewer</button>
+                {% else %}
+                    <a class="btn btn-primary" href="/map/{{ ac.id }}">Open Live Map</a>
+                {% endif %}
+                {% if enable_measurements %}
+                    <form action="/enable-measurements/0" method="post" style="margin:0;">
+                        <button type="submit" class="btn btn-ghost">Pause Recording</button>
+                    </form>
+                {% else %}
+                    <form action="/enable-measurements/1" method="post" style="margin:0;">
+                        <button type="submit" class="btn btn-success">Resume Recording</button>
+                    </form>
+                {% endif %}
+                <a class="btn btn-ghost" href="/campaign/{{ ac.id }}/download?format=json">JSON</a>
+                <a class="btn btn-ghost" href="/campaign/{{ ac.id }}/download?format=csv">CSV</a>
+                <form action="/campaign/{{ ac.id }}/stop" method="post" style="margin:0;">
+                    <button type="submit" class="btn btn-danger">Stop Campaign</button>
+                </form>
+            </div>
+        </div>
+        {% endfor %}
+        </div>
+
+        <!-- Live Instrument Telemetry -->
+        <section class="card">
+            <h2>
+                <span>Live Instruments</span>
+                <span class="subtitle" id="last-updated">Waiting for data...</span>
+            </h2>
+            <div class="instruments-grid" id="telemetry-grid">
+                <!-- Populated by JS -->
+            </div>
+        </section>
+
+        <!-- Rolling Time-Series Chart -->
+        <!-- Start New Campaign -->
+        <section class="card">
+            <h2>Start New Campaign</h2>
+            <div id="no-gps-warning" class="badge-warn" style="display:none; margin-bottom:12px; padding:8px 12px; font-size:0.85rem;">
+                &#9888; No GPS fix detected — measurements will use local system time and lack coordinates until GPS is acquired.
+            </div>
+            <div id="instruments-warning" class="badge-warn" style="display:none; margin-bottom:12px; padding:8px 12px; border-radius:10px; font-size:0.85rem;"></div>
+            <form id="start-campaign-form" action="/campaign/start" method="post">
+                <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:12px;">
+                    <span style="font-size:0.85rem;font-weight:600;color:var(--muted);">Mode:</span>
+                    <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:0.88rem;">
+                        <input type="radio" name="mode" value="mobile" checked id="camp-mode-mobile">
+                        <span>Mobile (GPS + Map)</span>
+                    </label>
+                    <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:0.88rem;">
+                        <input type="radio" name="mode" value="static" id="camp-mode-static">
+                        <span>Static (Fixed Location)</span>
+                    </label>
+                </div>
+                <div id="static-location-fields" class="form-row" style="display:none;margin-bottom:10px;">
+                    <div>
+                        <label for="quick-location-label">Location Label</label>
+                        <input type="text" name="location_label" id="quick-location-label" placeholder="e.g. Roof Station, Courtyard">
+                    </div>
+                    <div>
+                        <label for="quick-fixed-lat">Latitude (optional)</label>
+                        <input type="number" name="fixed_lat" id="quick-fixed-lat" step="any" placeholder="48.1351">
+                    </div>
+                    <div>
+                        <label for="quick-fixed-lon">Longitude (optional)</label>
+                        <input type="number" name="fixed_lon" id="quick-fixed-lon" step="any" placeholder="11.5820">
+                    </div>
+                    <div>
+                        <button type="button" class="btn btn-ghost" id="use-current-gps-btn" style="width:100%;">Use Current GPS</button>
+                    </div>
+                </div>
+                <div class="form-row">
+                    <div>
+                        <label for="quick-name">Campaign Name (optional)</label>
+                        <input type="text" name="name" id="quick-name" placeholder="e.g. Morning Ride">
+                    </div>
+                    <div>
+                        <label for="quick-author">Author</label>
+                        <input type="text" name="author" id="quick-author" placeholder="Rider / Operator">
+                    </div>
+                    <div>
+                        <label for="quick-desc">Description</label>
+                        <input type="text" name="description" id="quick-desc" placeholder="Route or notes">
+                    </div>
+                    <div>
+                        <button type="submit" class="btn btn-success" style="width:100%;">Start Now</button>
+                    </div>
+                </div>
+            </form>
+
+            <details>
+                <summary>Create campaign with custom start / end times</summary>
+                <form action="/campaign" method="post" style="margin-top:12px;">
+                    <div class="form-row">
+                        <div>
+                            <label for="start">Start</label>
+                            <input type="datetime-local" name="start" id="start" value="{{ now.isoformat(timespec='minutes') }}" required>
+                        </div>
+                        <div>
+                            <label for="end">End (optional)</label>
+                            <input type="datetime-local" name="end" id="end">
+                        </div>
+                        <div>
+                            <label for="name">Name</label>
+                            <input type="text" name="name" id="name">
+                        </div>
+                        <div>
+                            <label for="author">Author</label>
+                            <input type="text" name="author" id="author">
+                        </div>
+                        <div>
+                            <label for="description">Description</label>
+                            <input type="text" name="description" id="description">
+                        </div>
+                        <div>
+                            <button type="submit" class="btn btn-primary" style="width:100%;">Create</button>
+                        </div>
+                    </div>
+                </form>
+            </details>
+        </section>
+
+        <!-- Campaigns List -->
+        <section class="card" id="campaigns-list-section">
+            <h2>Campaigns ({{ campaigns | length }})</h2>
+            {% if campaigns %}
+            <div class="table-wrap">
+                <table class="campaigns-table">
+                    <thead>
+                        <tr>
+                            <th>Name</th>
+                            <th>Start</th>
+                            <th>End</th>
+                            <th>Author</th>
+                            <th>Description</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for campaign in campaigns %}
+                        <tr>
+                            <td>
+                                <strong>{{ campaign.name or ('Campaign #' ~ campaign.id) }}</strong>
+                                {% if campaign.mode == 'static' %}
+                                    <span class="badge" style="margin-left:4px;background:rgba(139,92,246,0.15);color:#7c3aed;">Static</span>
+                                    {% if campaign.location_label %}
+                                        <span class="subtitle" style="margin-left:4px;">@ {{ campaign.location_label }}</span>
+                                    {% endif %}
+                                {% endif %}
+                                {% if campaign.id in short_campaigns %}
+                                    <span class="badge-warn" title="Campaign has less than 120 seconds of recorded data">&#9888; &lt; 120s data</span>
+                                {% endif %}
+                            </td>
+                            <td class="camp-time">{{ campaign.start.strftime('%Y.%m.%d %H:%M') }}</td>
+                            <td class="camp-time">
+                                {% if campaign.end %}
+                                    {{ campaign.end.strftime('%Y.%m.%d %H:%M') }}
+                                {% else %}
+                                    <span class="badge-live">LIVE</span>
+                                {% endif %}
+                            </td>
+                            <td class="camp-meta">{{ campaign.author or '' }}</td>
+                            <td class="camp-meta">{{ campaign.description or '' }}</td>
+                            <td class="camp-actions">
+                                <div class="actions-cell">
+                                    {% if campaign.mode == 'static' %}
+                                        <button type="button" class="btn btn-primary btn-sm" onclick="openCampaignChart({{ campaign.id }}, {{ (campaign.name or ('Campaign #' ~ campaign.id)) | tojson | forceescape }})">Chart</button>
+                                    {% else %}
+                                        <a class="btn btn-primary btn-sm" href="/map/{{ campaign.id }}">Map</a>
+                                        <button type="button" class="btn btn-ghost btn-sm" onclick="openCampaignChart({{ campaign.id }}, {{ (campaign.name or ('Campaign #' ~ campaign.id)) | tojson | forceescape }})">Chart</button>
+                                    {% endif %}
+                                    <a class="btn btn-ghost btn-sm" href="/campaign/{{ campaign.id }}/download?format=csv">CSV</a>
+                                    {% if not campaign.end %}
+                                    <form action="/campaign/{{ campaign.id }}/stop" method="post" style="margin:0;">
+                                        <button type="submit" class="btn btn-danger btn-sm">Stop</button>
+                                    </form>
+                                    {% endif %}
+                                    <button type="button"
+                                        class="btn btn-ghost btn-sm row-menu-btn"
+                                        aria-label="More actions"
+                                        aria-haspopup="menu"
+                                        data-camp-id="{{ campaign.id }}"
+                                        data-camp-name="{{ campaign.name or ('Campaign #' ~ campaign.id) }}"
+                                    >&hellip;</button>
+                                </div>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p class="subtitle">No campaigns yet. Click <strong>Start Now</strong> above to begin recording.</p>
+            {% endif %}
+        </section>
+        </div> <!-- /#tab-dashboard -->

@@ -1,0 +1,77 @@
+        <div id="tab-plot" class="tab-panel">
+            <!-- Campaign Viewer Header & Stats -->
+            <section class="card" id="viewer-overview-card">
+                <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:14px;">
+                    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+                        <h2 style="margin:0;"><span id="ts-title">Live Rolling Time-Series</span></h2>
+                    </div>
+                    <div style="display:inline-flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                        <select id="viewer-campaign-select" style="padding:6px 12px;border-radius:8px;border:1px solid var(--border);background:var(--surface-alt);color:var(--text);font-size:0.86rem;font-weight:600;max-width:340px;">
+                            <option value="">Live (Rolling)</option>
+                            {% for c in campaigns %}
+                            <option value="{{ c.id }}">{{ c.name or ('Campaign #' ~ c.id) }}{% if c.mode == 'static' %} [Static]{% endif %} — {{ c.start.strftime('%Y.%m.%d %H:%M') }}</option>
+                            {% endfor %}
+                        </select>
+                        <button type="button" class="btn btn-ghost btn-sm" id="ts-back-live-btn" style="display:none;">&larr; Back to Live</button>
+                    </div>
+                </div>
+                <div id="viewer-overview-pills" class="viewer-metrics-bar" style="display:none;"></div>
+                <div id="viewer-stats-wrap" style="display:none;">
+                    <div class="table-wrap">
+                        <table id="viewer-stats-table" style="font-size:0.86rem;">
+                            <thead>
+                                <tr>
+                                    <th>Species</th>
+                                    <th>Min</th>
+                                    <th>Mean</th>
+                                    <th>P95</th>
+                                    <th>Max</th>
+                                    <th>Exceedances</th>
+                                    <th>Samples</th>
+                                </tr>
+                            </thead>
+                            <tbody id="viewer-stats-tbody"></tbody>
+                        </table>
+                    </div>
+                    <div class="subtitle" style="margin-top:6px;font-size:11px;">Click any species row to switch the Plot and Map concentration layer.</div>
+                </div>
+            </section>
+
+            <!-- Interactive Time-Series Plot -->
+            <section class="card" id="timeseries-card">
+                <div id="ts-body">
+                    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:12px;">
+                        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+                            <div id="ts-species-pills" class="viewer-species-bar" role="group" aria-label="Select species"></div>
+                            <select id="ts-species-2" title="Compare 2nd species (right axis)" style="padding:5px 10px;border-radius:999px;border:1px solid var(--border);background:var(--surface-alt);color:var(--text);font-size:0.82rem;">
+                                <option value="">Compare: None</option>
+                            </select>
+                            <div style="display:inline-flex;gap:4px;" id="ts-window-btns">
+                                <button type="button" class="btn btn-ghost btn-sm ts-win-btn" data-minutes="5">5m</button>
+                                <button type="button" class="btn btn-primary btn-sm ts-win-btn" data-minutes="10">10m</button>
+                                <button type="button" class="btn btn-ghost btn-sm ts-win-btn" data-minutes="15">15m</button>
+                            </div>
+                            <button type="button" class="btn btn-ghost btn-sm" id="ts-autoscale-y-btn" title="Fit Y-axis tightly to visible data range (zero line not required)">Auto Y</button>
+                            <button type="button" class="btn btn-ghost btn-sm" id="ts-clip-p99-btn" title="Cap Y-axis at 99th percentile to keep background levels readable during spikes">Clip P99</button>
+                            <button type="button" class="btn btn-ghost btn-sm" id="ts-zoom-reset-btn" style="display:none;" title="Reset X/Y zoom">Reset Zoom</button>
+                            <span class="badge" id="ts-interval-badge" style="display:none;background:rgba(2,132,199,0.12);color:#0284c7;border:1px solid rgba(2,132,199,0.22);"></span>
+                        </div>
+                        <span class="subtitle" id="ts-stats">Loading...</span>
+                    </div>
+                    <div style="position:relative;">
+                        <canvas id="ts-canvas" style="width:100%;height:420px;display:block;border-radius:8px;background:rgba(15,23,42,0.03);border:1px solid var(--border);cursor:crosshair;user-select:none;"></canvas>
+                        <div id="ts-tooltip" style="display:none;position:absolute;pointer-events:none;background:rgba(15,23,42,0.92);color:#f8fafc;padding:6px 10px;border-radius:6px;font-size:12px;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.2);z-index:5;"></div>
+                    </div>
+                    <div class="subtitle" style="margin-top:8px;font-size:11px;">Tip: Drag or scroll on the plot to zoom time; drag or scroll on the left Y-axis to scale Y (double-click to reset). Hovering syncs the cursor between plot and map.</div>
+                </div>
+            </section>
+
+            <!-- Synced Campaign Map (hidden in Live rolling mode and Static campaigns without coordinates) -->
+            <section class="card" id="viewer-map-card" style="display:none;">
+                <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:12px;">
+                    <h2 style="margin:0;"><span>Campaign Route &amp; Concentration Map</span></h2>
+                    <div id="viewer-map-legend" style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);"></div>
+                </div>
+                <div id="viewer-map" style="width:100%;height:720px;max-height:80vh;min-height:480px;border-radius:10px;border:1px solid var(--border);overflow:hidden;z-index:1;"></div>
+            </section>
+        </div> <!-- /#tab-plot -->

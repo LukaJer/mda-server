@@ -18,6 +18,7 @@ class LogMock(MeasurementMock):
         self._last_sent: dict[str, str] = {}
         # sensor -> (status_text, expires_at_mono or None for persistent)
         self._cmd_override: dict[str, tuple[str, Optional[float]]] = {}
+        self._http = requests.Session()
         cfg = load_devices_config()
         self._sensors = tuple(k for k, v in cfg.items() if v.get("enabled", False))
 
@@ -39,7 +40,7 @@ class LogMock(MeasurementMock):
             if sensor not in self._sensors:
                 continue
             try:
-                resp = requests.get(
+                resp = self._http.get(
                     f"{base}/api/devices/envea/{sensor}/commands/poll",
                     timeout=1.0,
                 )
@@ -63,6 +64,17 @@ class LogMock(MeasurementMock):
                 elif c == "reset":
                     self._cmd_override[sensor] = ("Warming up", now_mono + 8.0)
 
+    def _apply_override(self, sensor: str, now: datetime, now_mono: float) -> bool:
+        override = self._cmd_override.get(sensor)
+        if override is None:
+            return False
+        ov_status, expires_at = override
+        if expires_at is None or now_mono < expires_at:
+            self._send_if_changed(sensor, ov_status, now)
+            return True
+        self._cmd_override.pop(sensor, None)
+        return False
+
     def _measurement_routine(self) -> None:
         while not self._stop.is_set():
             elapsed = time.time() - self.start_time
@@ -73,28 +85,25 @@ class LogMock(MeasurementMock):
 
             if elapsed < 3.0:
                 for s in self._sensors:
-                    self._send_if_changed(s, "Unconnected", now)
+                    if not self._apply_override(s, now, now_mono):
+                        self._send_if_changed(s, "Unconnected", now)
             elif elapsed < 6.0:
                 self._send_if_changed("GPS", "Waiting for GPS fix", now)
                 for s in self._sensors:
-                    if s != "GPS":
+                    if s != "GPS" and not self._apply_override(s, now, now_mono):
                         self._send_if_changed(s, "Waiting for GPS time", now)
             elif elapsed < 12.0:
                 self._send_if_changed("GPS", "OK", now)
                 self._send_if_changed("Wind", "OK", now)
                 for s in ("AC32e", "O342e", "CO12e", "Picarro"):
-                    self._send_if_changed(s, "Warming up", now)
+                    if not self._apply_override(s, now, now_mono):
+                        self._send_if_changed(s, "Warming up", now)
                 self._send_if_changed("Grimm11D", "Warming up / Zeroing", now)
             else:
                 cycle = (elapsed - 12.0) % 45.0
                 for s in self._sensors:
-                    override = self._cmd_override.get(s)
-                    if override is not None:
-                        ov_status, expires_at = override
-                        if expires_at is None or now_mono < expires_at:
-                            self._send_if_changed(s, ov_status, now)
-                            continue
-                        self._cmd_override.pop(s, None)
+                    if self._apply_override(s, now, now_mono):
+                        continue
 
                     if s == "AC32e" and 8.0 <= cycle < 13.0:
                         # Simulates 0xB5 bit 0 (Reference zero)

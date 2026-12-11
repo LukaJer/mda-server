@@ -1,0 +1,26 @@
+    <div id="campaign-logs-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="camp-log-title">
+        <div class="modal-card">
+            <div class="modal-head">
+                <h2 id="camp-log-title">Campaign Logs</h2>
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <a id="camp-log-download" class="btn btn-ghost btn-sm" href="#">Download .log</a>
+                    <button type="button" class="btn btn-ghost btn-sm" id="camp-log-close">Close</button>
+                </div>
+            </div>
+            <div class="diag-controls" style="justify-content:space-between;margin-bottom:0;">
+                <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+                    <select id="camp-log-sensor">
+                        <option value="">All sources</option>
+                    </select>
+                    <label class="diag-check">
+                        <input type="checkbox" id="camp-log-errors-only">
+                        Errors only
+                    </label>
+                </div>
+                <span class="subtitle" id="camp-log-meta"></span>
+            </div>
+            <div class="diag-terminal" id="camp-log-terminal" style="height:52vh;">Loading...</div>
+        </div>
+    </div>
+
+    <div id="camp-row-menu" class="row-menu-panel" role="menu"></div>
