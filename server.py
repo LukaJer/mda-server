@@ -166,6 +166,9 @@ def default_settings() -> dict:
             "mbtiles_descriptions": {},
             "color_palette": "default",
         },
+        "dashboard": {
+            "show_stale_values": False,
+        },
         "alerts": {
             "enabled": True,
             "trigger_mode": "count",
@@ -343,6 +346,10 @@ def load_settings() -> dict:
         try:
             with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("dashboard"), dict):
+                d = data["dashboard"]
+                if isinstance(d.get("show_stale_values"), bool):
+                    base["dashboard"]["show_stale_values"] = d["show_stale_values"]
             if isinstance(data, dict) and isinstance(data.get("map"), dict):
                 m = data["map"]
                 if isinstance(m.get("default_layer"), str) and m["default_layer"] in {"OSM", "Local", "LocalG", "MBTiles", "MBTilesG"}:
@@ -439,6 +446,7 @@ def public_settings(settings: dict) -> dict:
     return {
         "map": settings.get("map", {}),
         "alerts": settings.get("alerts", {}),
+        "dashboard": settings.get("dashboard", {"show_stale_values": False}),
     }
 
 
@@ -2165,6 +2173,54 @@ def create_app() -> Flask:
             grimm_cmd_queue.clear()
         return jsonify({"commands": cmds})
 
+    envea_cmd_lock = threading.Lock()
+    envea_cmd_queues: dict[str, List[str]] = {
+        "AC32e": [],
+        "O342e": [],
+        "CO12e": [],
+    }
+
+    @app.post('/api/devices/envea/<sensor>/command')
+    def api_envea_command(sensor: str):
+        denied = _require_admin_pin()
+        if denied is not None:
+            return denied
+        if sensor not in envea_cmd_queues:
+            return jsonify({"error": f"Unsupported Envea sensor: {sensor}"}), 400
+        payload = request.get_json(silent=True) or {}
+        cmd = str(payload.get("command") or "").strip().lower()
+        labels = {
+            "measure": "Measure",
+            "standby": "Stand-by",
+            "ref_zero": "Reference Zero",
+            "zero": "Zero",
+            "reset": "Analyzer Reset",
+        }
+        if cmd not in labels:
+            return jsonify({"error": "Invalid command (allowed: measure, standby, ref_zero, zero, reset)"}), 400
+        if cmd == "ref_zero" and sensor == "O342e":
+            return jsonify({"error": "Reference Zero is not supported on O342e"}), 400
+        with envea_cmd_lock:
+            q = envea_cmd_queues[sensor]
+            if len(q) >= 32:
+                q.pop(0)
+            q.append(cmd)
+        return jsonify({
+            "ok": True,
+            "sensor": sensor,
+            "command": cmd,
+            "message": f"Queued {labels[cmd]} for {sensor} (will execute on next poll cycle)",
+        })
+
+    @app.get('/api/devices/envea/<sensor>/commands/poll')
+    def api_envea_commands_poll(sensor: str):
+        if sensor not in envea_cmd_queues:
+            return jsonify({"commands": []})
+        with envea_cmd_lock:
+            cmds = list(envea_cmd_queues[sensor])
+            envea_cmd_queues[sensor].clear()
+        return jsonify({"commands": cmds})
+
     @app.get('/api/network-scan')
     def api_network_scan():
         denied = _require_admin_pin()
@@ -2461,6 +2517,15 @@ def create_app() -> Flask:
                             if not isinstance(a["dashboard_actions"][act], bool):
                                 return {"error": f"alerts.dashboard_actions.{act} must be a boolean"}, 400
                             known_dash[act] = a["dashboard_actions"][act]
+
+            if "dashboard" in payload and payload["dashboard"] is not None:
+                if not isinstance(payload["dashboard"], dict):
+                    return {"error": "Invalid dashboard settings"}, 400
+                d = payload["dashboard"]
+                if "show_stale_values" in d:
+                    if not isinstance(d["show_stale_values"], bool):
+                        return {"error": "dashboard.show_stale_values must be a boolean"}, 400
+                    current.setdefault("dashboard", {})["show_stale_values"] = d["show_stale_values"]
 
             save_settings(current)
         _notify_live_update(bump_settings=True)

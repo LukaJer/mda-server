@@ -225,6 +225,11 @@
             font-size: 0.72rem;
             color: var(--muted);
         }
+        .channel-item.stale-value .sensor-val,
+        .channel-item.stale-value .sensor-unit {
+            opacity: 0.45;
+            color: var(--muted);
+        }
         .status-line {
             display: flex;
             justify-content: space-between;
@@ -1618,6 +1623,23 @@
                 <div id="subtab-devices" class="subtab-panel">
             <section class="card">
                 <h2>
+                    <span>Dashboard Display</span>
+                    <span class="subtitle" id="dash-display-save-status"></span>
+                </h2>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;">
+                    <div>
+                        <div style="font-weight:600;font-size:0.9rem;">Show last value greyed out when offline or in error</div>
+                        <div class="subtitle" style="font-size:0.8rem;">Keep the last received reading dimmed on the Dashboard instead of <code>--</code> when an instrument disconnects, warms up, enters standby, or alarms.</div>
+                    </div>
+                    <label class="toggle-switch" title="Show last value greyed out when instrument is offline or in error">
+                        <input type="checkbox" id="setting-show-stale-values" {{ 'checked' if settings is defined and settings.dashboard is defined and settings.dashboard.show_stale_values else '' }}>
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+            </section>
+
+            <section class="card">
+                <h2>
                     <span>Device Configuration (<code>devices.json</code>)</span>
                     <button type="button" class="btn btn-ghost btn-sm" id="refresh-serial-ports-btn">Refresh Ports</button>
                 </h2>
@@ -1809,7 +1831,7 @@
             if (desc === 'Unconnected' || desc === 'Disconnected') {
                 return { text: 'Disconnected', dotClass: 'offline', lineClass: 'err', active: false, showData: false };
             }
-            if (desc.startsWith('ERROR')) {
+            if (desc.startsWith('ERROR') || desc.startsWith('Alarm:')) {
                 return { text: desc, dotClass: 'offline', lineClass: 'err', active: true, showData: false };
             }
             if (desc === 'OK') {
@@ -1903,11 +1925,11 @@
                             </div>
                         </div>
                         <div class="channels-grid">
-                            <div class="channel-item">
+                            <div class="channel-item" id="chan-gps-coords">
                                 <div class="channel-label">Coordinates</div>
                                 <div class="sensor-val" style="font-size:0.95rem;" id="gps-coords">No fix</div>
                             </div>
-                            <div class="channel-item">
+                            <div class="channel-item" id="chan-gps-speed">
                                 <div class="channel-label">Speed / Hdg</div>
                                 <div class="sensor-val" style="font-size:0.95rem;" id="gps-speed">--</div>
                             </div>
@@ -1931,11 +1953,11 @@
                             </div>
                         </div>
                         <div class="channels-grid">
-                            <div class="channel-item">
+                            <div class="channel-item" id="chan-wind-speed">
                                 <div class="channel-label">Speed</div>
                                 <div class="sensor-val"><span id="wind-speed">--</span><span class="sensor-unit">m/s</span></div>
                             </div>
-                            <div class="channel-item">
+                            <div class="channel-item" id="chan-wind-dir">
                                 <div class="channel-label">Direction</div>
                                 <div class="sensor-val"><span id="wind-dir">--</span><span class="sensor-unit">&deg;</span></div>
                             </div>
@@ -1949,6 +1971,34 @@
         }
 
         const sensorSampleHistory = {};
+        const latestSensorMode = {};
+
+        function updateDeviceModeBadge(sensor) {
+            const el = document.getElementById(`dev-live-mode-${sensor}`);
+            if (!el) return;
+            const info = latestSensorMode[sensor];
+            if (!info) {
+                el.style.display = 'none';
+                return;
+            }
+            const isEnvea = (sensor === 'AC32e' || sensor === 'O342e' || sensor === 'CO12e');
+            const label = (isEnvea && info.text === 'OK') ? 'Mode: Measure' : info.text;
+            el.textContent = label;
+            el.style.display = 'inline-flex';
+            if (info.lineClass === 'ok') {
+                el.style.background = '#f0fdf4';
+                el.style.color = '#15803d';
+                el.style.border = '1px solid #bbf7d0';
+            } else if (info.lineClass === 'warn') {
+                el.style.background = '#fffbeb';
+                el.style.color = '#b45309';
+                el.style.border = '1px solid #fde68a';
+            } else {
+                el.style.background = '#fef2f2';
+                el.style.color = '#b91c1c';
+                el.style.border = '1px solid #fecaca';
+            }
+        }
 
         function updateSensorSampleRate(sensor, dtIso, active) {
             const rateEl = document.getElementById(`rate-${sensor}`);
@@ -2004,6 +2054,8 @@
             setClass(`dot-${sensor}`, `dot ${st.dotClass}`.trim());
             setText(`status-text-${sensor}`, `Status: ${st.text}`);
             setClass(`status-${sensor}`, `status-line ${st.lineClass}`.trim());
+            latestSensorMode[sensor] = { text: st.text, lineClass: st.lineClass };
+            updateDeviceModeBadge(sensor);
             return {
                 active: st.active,
                 showData: st.showData,
@@ -2019,6 +2071,7 @@
         const lastAlertDt = {};
         const alertLastReadingMs = {};
         let ACTIVE_ALERTS = {{ (settings.alerts if settings is defined and settings.alerts is defined else {'enabled': False, 'trigger_mode': 'count', 'consecutive_count': 3, 'duration_seconds': 10, 'species_enabled': {}, 'thresholds': {}}) | tojson }};
+        let SHOW_STALE_VALUES = {{ (settings.dashboard.show_stale_values if settings is defined and settings.dashboard is defined and settings.dashboard.show_stale_values is defined else False) | tojson }};
 
         let knownCampaignsVersion = {{ campaigns_version | default(0) | tojson }};
         let knownSettingsVersion = {{ settings_version | default(0) | tojson }};
@@ -2240,11 +2293,13 @@
                 let cardAlert = false;
                 const gapLimitMs = Math.max((SENSOR_THRESHOLDS[inst.sensor]?.intervalMs || 1000) * 3, 5000);
                 for (const sp of inst.species) {
-                    const entry = showData ? gas[sp] : null;
+                    const rawEntry = gas[sp] || null;
+                    const entry = showData ? rawEntry : null;
                     const chanEl = document.getElementById(`chan-${sp}`);
                     const limit = thresholds[sp];
                     const spOn = speciesEnabled[sp] !== false;
                     if (entry) {
+                        if (chanEl) chanEl.classList.remove('stale-value');
                         setText(`val-${sp}`, formatVal(entry.concentration));
                         setText(`unit-${sp}`, entry.unit || '');
                         if (alertsEnabled && spOn && typeof limit === 'number' && limit > 0 && Number.isFinite(entry.concentration)) {
@@ -2290,8 +2345,15 @@
                             if (chanEl) chanEl.classList.remove('alert-exceeded');
                         }
                     } else {
-                        setText(`val-${sp}`, '--');
-                        setText(`unit-${sp}`, '');
+                        if (SHOW_STALE_VALUES && rawEntry && Number.isFinite(rawEntry.concentration)) {
+                            setText(`val-${sp}`, formatVal(rawEntry.concentration));
+                            setText(`unit-${sp}`, rawEntry.unit || '');
+                            if (chanEl) chanEl.classList.add('stale-value');
+                        } else {
+                            setText(`val-${sp}`, '--');
+                            setText(`unit-${sp}`, '');
+                            if (chanEl) chanEl.classList.remove('stale-value');
+                        }
                         alertStreaks[sp] = 0;
                         alertStartTimes[sp] = null;
                         delete lastAlertDt[sp];
@@ -2348,11 +2410,14 @@
                 const locAge = loc ? loc.age_seconds : null;
                 const { active: gpsActive, showData, dotClass, intervalMs: gpsMs } = applySensorStatus('GPS', logs['GPS'], locAge);
                 updateSensorSampleRate('GPS', loc ? loc.datetime : null, gpsActive);
-                const showLoc = showData && loc;
+                const showLoc = (showData || SHOW_STALE_VALUES) && loc;
+                const staleLoc = !showData && SHOW_STALE_VALUES && Boolean(loc);
                 const hasCoords = showLoc && Number.isFinite(loc.latitude) && Number.isFinite(loc.longitude);
                 const hasSpeedHdg = showLoc && Number.isFinite(loc.speed) && Number.isFinite(loc.heading);
                 setText('gps-coords', hasCoords ? `${loc.latitude.toFixed(5)}, ${loc.longitude.toFixed(5)}` : 'No fix');
                 setText('gps-speed', hasSpeedHdg ? `${(loc.speed * 3.6).toFixed(1)} km/h \u00b7 ${loc.heading.toFixed(0)}\u00b0` : '--');
+                document.getElementById('chan-gps-coords')?.classList.toggle('stale-value', staleLoc && hasCoords);
+                document.getElementById('chan-gps-speed')?.classList.toggle('stale-value', staleLoc && hasSpeedHdg);
                 gpsHasLiveFix = dotClass === 'live';
                 if (gpsMs !== null && (fastestActiveMs === null || gpsMs < fastestActiveMs)) {
                     fastestActiveMs = gpsMs;
@@ -2374,9 +2439,14 @@
                 if (lineClass !== 'ok') {
                     notReady.push({ sensor: 'Wind', status: text });
                 }
-                const showWind = showData && wind;
-                setText('wind-speed', (showWind && Number.isFinite(wind.speed)) ? wind.speed.toFixed(1) : '--');
-                setText('wind-dir', (showWind && Number.isFinite(wind.heading)) ? wind.heading.toFixed(0) : '--');
+                const showWind = (showData || SHOW_STALE_VALUES) && wind;
+                const staleWind = !showData && SHOW_STALE_VALUES && Boolean(wind);
+                const hasWindSpd = showWind && Number.isFinite(wind.speed);
+                const hasWindDir = showWind && Number.isFinite(wind.heading);
+                setText('wind-speed', hasWindSpd ? wind.speed.toFixed(1) : '--');
+                setText('wind-dir', hasWindDir ? wind.heading.toFixed(0) : '--');
+                document.getElementById('chan-wind-speed')?.classList.toggle('stale-value', staleWind && hasWindSpd);
+                document.getElementById('chan-wind-dir')?.classList.toggle('stale-value', staleWind && hasWindDir);
                 if (windMs !== null && (fastestActiveMs === null || windMs < fastestActiveMs)) {
                     fastestActiveMs = windMs;
                 }
@@ -2944,12 +3014,30 @@
                         </div>`;
                 }
 
+                let enveaExtrasHtml = '';
+                if (key === 'AC32e' || key === 'O342e' || key === 'CO12e') {
+                    const refZeroBtn = key !== 'O342e'
+                        ? `<button type="button" class="btn btn-ghost btn-sm envea-cmd-btn" data-dev="${escapeHtml(key)}" data-cmd="ref_zero" title="Run internal reference zero to check baseline drift (~1–2 min)">&#9678; Ref Zero</button>`
+                        : '';
+                    enveaExtrasHtml = `
+                        <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                            <span style="font-size:12px;color:var(--muted);margin-right:4px;">Controls:</span>
+                            <button type="button" class="btn btn-ghost btn-sm envea-cmd-btn" data-dev="${escapeHtml(key)}" data-cmd="measure" title="Resume normal ambient air sampling">&#9654; Measure</button>
+                            <button type="button" class="btn btn-ghost btn-sm envea-cmd-btn" data-dev="${escapeHtml(key)}" data-cmd="standby" title="Pause sampling while keeping analyzer warm">&#9208; Stand-by</button>
+                            ${refZeroBtn}
+                            <button type="button" class="btn btn-ghost btn-sm envea-cmd-btn" data-dev="${escapeHtml(key)}" data-cmd="zero" title="Switch to zero-gas check mode (requires zero air/scrubber)">&#9675; Zero</button>
+                            <button type="button" class="btn btn-danger btn-sm envea-cmd-btn" data-dev="${escapeHtml(key)}" data-cmd="reset" title="Soft-reboot analyzer firmware (triggers fresh warm-up)">&#8635; Reset</button>
+                            <span class="subtitle" id="envea-cmd-status-${escapeHtml(key)}"></span>
+                        </div>`;
+                }
+
                 return `
                     <div class="device-cfg-card" data-dev-card="${escapeHtml(key)}">
                         <div class="device-cfg-head">
-                            <div>
+                            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
                                 <strong>${escapeHtml(dev.name || key)}</strong>
-                                <span class="subtitle" style="margin-left:6px;">${escapeHtml(dev.subtitle || key)}</span>
+                                <span class="subtitle">${escapeHtml(dev.subtitle || key)}</span>
+                                <span class="badge" id="dev-live-mode-${escapeHtml(key)}" style="display:none;"></span>
                             </div>
                             <label class="toggle-switch" title="Enable ${escapeHtml(key)}">
                                 <input type="checkbox" class="dev-enabled" data-dev="${escapeHtml(key)}" ${dev.enabled ? 'checked' : ''}>
@@ -2973,9 +3061,11 @@
                         </div>
                         ${speciesHtml}
                         ${grimmExtrasHtml}
+                        ${enveaExtrasHtml}
                     </div>`;
             }).join('');
             listEl.innerHTML = html;
+            Object.keys(latestSensorMode).forEach(updateDeviceModeBadge);
 
             listEl.querySelectorAll('.dev-serial-select').forEach(sel => {
                 sel.addEventListener('change', () => {
@@ -2991,6 +3081,34 @@
                 el.addEventListener('input', () => { devicesDirty = true; });
                 el.addEventListener('change', () => { devicesDirty = true; });
             });
+            listEl.querySelectorAll('.envea-cmd-btn').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const dev = btn.dataset.dev;
+                    const cmd = btn.dataset.cmd;
+                    if (!dev || !cmd) return;
+                    if (cmd === 'reset' && !confirm(`Reset ${dev} analyzer? This will reboot the instrument.`)) {
+                        return;
+                    }
+                    const statusEl = document.getElementById(`envea-cmd-status-${dev}`);
+                    if (statusEl) statusEl.textContent = `Sending ${cmd}...`;
+                    try {
+                        const resp = await fetch(`/api/devices/envea/${encodeURIComponent(dev)}/command`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ command: cmd }),
+                        });
+                        const data = await resp.json().catch(() => ({}));
+                        if (resp.ok) {
+                            if (statusEl) statusEl.textContent = data.message || `Queued ${cmd}`;
+                        } else {
+                            if (statusEl) statusEl.textContent = data.error || `Error (${resp.status})`;
+                        }
+                    } catch (e) {
+                        if (statusEl) statusEl.textContent = 'Request failed';
+                    }
+                });
+            });
+
             listEl.querySelectorAll('.grimm-cmd-btn').forEach(btn => {
                 btn.addEventListener('click', async () => {
                     const cmd = btn.dataset.cmd;
@@ -3376,6 +3494,11 @@
             const force = opts.force === true;
             const a = (cfg && cfg.alerts) ? cfg.alerts : {};
             setActiveAlerts(a);
+            if (cfg && cfg.dashboard && typeof cfg.dashboard.show_stale_values === 'boolean') {
+                SHOW_STALE_VALUES = cfg.dashboard.show_stale_values;
+                const staleCb = document.getElementById('setting-show-stale-values');
+                if (staleCb) staleCb.checked = SHOW_STALE_VALUES;
+            }
             if (force || !mapSettingsDirty) {
                 populateMapSettingsForm(cfg);
             }
@@ -3383,6 +3506,34 @@
                 populateAlertSettingsForm(cfg);
             }
         }
+
+        document.getElementById('setting-show-stale-values')?.addEventListener('change', async (e) => {
+            const cb = e.target;
+            const checked = Boolean(cb.checked);
+            const statusEl = document.getElementById('dash-display-save-status');
+            SHOW_STALE_VALUES = checked;
+            if (statusEl) statusEl.textContent = 'Saving...';
+            try {
+                const resp = await fetch('/api/settings', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ dashboard: { show_stale_values: checked } }),
+                });
+                const data = await resp.json().catch(() => ({}));
+                if (resp.ok) {
+                    if (statusEl) statusEl.textContent = 'Saved';
+                    setTimeout(() => { if (statusEl && statusEl.textContent === 'Saved') statusEl.textContent = ''; }, 2000);
+                } else {
+                    cb.checked = !checked;
+                    SHOW_STALE_VALUES = !checked;
+                    if (statusEl) statusEl.textContent = data.error || `Error (${resp.status})`;
+                }
+            } catch (err) {
+                cb.checked = !checked;
+                SHOW_STALE_VALUES = !checked;
+                if (statusEl) statusEl.textContent = 'Save failed';
+            }
+        });
 
         function renderMbtilesList(data) {
             const listEl = document.getElementById('mbtiles-list');
