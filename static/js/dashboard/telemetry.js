@@ -483,6 +483,27 @@ function updateTelemetry(data) {
         }
         knownSettingsVersion = data.settings_version;
     }
+    if (data.storage && typeof data.storage === 'object') {
+        const st = data.storage;
+        const critEl = document.getElementById('critical-disk-warning');
+        const lowEl = document.getElementById('low-disk-warning');
+        const startBtn = document.getElementById('start-campaign-submit');
+        const desc = (typeof st.free_gb === 'number' && typeof st.free_pct === 'number')
+            ? `${st.free_gb} GB free, ${st.free_pct}% remaining`
+            : null;
+        if (critEl) {
+            critEl.style.display = st.critical_disk ? 'block' : 'none';
+            if (desc) setText('critical-disk-text', desc);
+        }
+        if (lowEl) {
+            lowEl.style.display = (st.low_disk && !st.critical_disk) ? 'block' : 'none';
+            if (desc) setText('low-disk-text', desc);
+        }
+        if (startBtn) {
+            startBtn.disabled = Boolean(st.critical_disk);
+            startBtn.title = st.critical_disk ? 'Disk space critical (<10% free)' : '';
+        }
+    }
     const gas = data.gas || {};
     if (typeof appendTimeseriesFromLive === 'function') {
         appendTimeseriesFromLive(gas);

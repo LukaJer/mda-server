@@ -243,7 +243,7 @@ function ensureViewerMap() {
     const mapEl = document.getElementById('viewer-map');
     if (!mapEl) return;
     const canvasRenderer = L.canvas({ padding: 0.5 });
-    viewerMap = L.map(mapEl, { preferCanvas: true, renderer: canvasRenderer, zoomControl: true }).setView([48.1351, 11.5820], 13);
+    viewerMap = L.map(mapEl, { preferCanvas: true, renderer: canvasRenderer, zoomControl: true }).setView([48.150694, 11.569111], 13);
 
     const tileLayers = {
         OSM: L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }),

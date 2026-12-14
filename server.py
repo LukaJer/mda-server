@@ -776,6 +776,7 @@ def create_app() -> Flask:
                 return {"error": f"Database error: {e}"}, 500
             for m in measurements:
                 _update_live_cache(measurement_type, m)
+            _check_disk_space_guard()
             _notify_live_update()
             return {"status": "ok", "count": len(measurements)}, 200
 
@@ -804,6 +805,7 @@ def create_app() -> Flask:
                 _record_server_log("Server", f"Database error saving {measurement_type}: {e}")
             return {"error": f"Database error: {e}"}, 500
         _update_live_cache(measurement_type, measurement)
+        _check_disk_space_guard()
         _notify_live_update()
         return {"success": "Successfully added measurement to database"}, 201
 
@@ -816,12 +818,42 @@ def create_app() -> Flask:
         logs = Log.get_data(log_request)
         return logs
 
+    def _resolve_request_campaign():
+        cid_raw = (request.args.get("campaign_id") or "").strip()
+        if not cid_raw and request.referrer:
+            m = re.search(r"/map/(\d+)(?:[/?#]|$)", request.referrer)
+            if m:
+                cid_raw = m.group(1)
+        if not cid_raw:
+            return None
+        try:
+            cid = int(cid_raw)
+        except ValueError:
+            return None
+        return db.session.execute(db.select(Campaign).where(Campaign.id == cid)).scalar()
+
+    def _filter_paused_measurements(items, camp):
+        if camp is None or not items:
+            return items
+        intervals = camp.get_paused_intervals()
+        if not intervals:
+            return items
+        fallback_end = camp.end or datetime.datetime.now()
+        eff = [(s, e or fallback_end) for s, e in intervals if (e or fallback_end) > s]
+        if not eff:
+            return items
+        return [
+            m for m in items
+            if not any(s <= m.datetime <= e for s, e in eff)
+        ]
+
     @app.get("/measurement/location")
     @timeit
     @serialize
     def get_location_measurements():
         measurement_request = Request(request.args)
         measurements = LocationMeasurement.get_data(measurement_request)
+        measurements = _filter_paused_measurements(measurements, _resolve_request_campaign())
         return Interpolator.filter_plausible_locations(measurements)
 
     @app.get("/measurement/wind")
@@ -830,6 +862,7 @@ def create_app() -> Flask:
     def get_wind_measurements():
         measurement_request = Request(request.args)
         measurements = WindMeasurement.get_data(measurement_request)
+        measurements = _filter_paused_measurements(measurements, _resolve_request_campaign())
 
         if not measurement_request.with_location or not measurements:
             return measurements
@@ -912,6 +945,14 @@ def create_app() -> Flask:
                 else "0"
             )
             next_start = measurements[-1].datetime.isoformat()
+            measurements = _filter_paused_measurements(measurements, _resolve_request_campaign())
+            if len(measurements) == 0:
+                if has_more == "1":
+                    resp = jsonify([])
+                    resp.headers["X-Has-More"] = has_more
+                    resp.headers["X-Next-Start"] = next_start
+                    return resp
+                return {"error": "No measurements available"}, 412
 
             if not measurement_request.with_location:
                 payload = [m.serialize() for m in measurements]
@@ -945,11 +986,15 @@ def create_app() -> Flask:
         if not c:
             return {"error": "Campaign not found"}, 404
         end_dt = c.end or datetime.datetime.now()
-        min_dt, max_dt = db.session.execute(
+        span_q = (
             db.select(db.func.min(GasMeasurement.datetime), db.func.max(GasMeasurement.datetime))
             .where(GasMeasurement.datetime >= c.start)
             .where(GasMeasurement.datetime <= end_dt)
-        ).one()
+        )
+        pause_clause = c.exclude_paused_clause(GasMeasurement.datetime, end_dt)
+        if pause_clause is not None:
+            span_q = span_q.where(pause_clause)
+        min_dt, max_dt = db.session.execute(span_q).one()
         span = (max_dt - min_dt).total_seconds() if (min_dt and max_dt) else 0.0
         return jsonify({"span_seconds": span, "short_data": span < 120.0})
 
@@ -1093,7 +1138,7 @@ def create_app() -> Flask:
                 admin_unlocked=_is_admin_session_valid(),
                 campaigns_version=camp_ver,
                 settings_version=sett_ver,
-                storage=_get_storage_status(),
+                storage=_check_disk_space_guard(force=True),
                 recovered_campaigns=app.config.get("RECOVERED_CAMPAIGNS", []),
                 server_ips=_get_server_ips(),
                 now=now,
@@ -1136,6 +1181,15 @@ def create_app() -> Flask:
 
     @app.post('/campaign/start')
     def campaign_start():
+        storage = _check_disk_space_guard(force=True)
+        if storage.get("critical_disk"):
+            _record_server_log(
+                "Server",
+                f"Blocked starting new campaign: critical disk space ({storage.get('free_pct')}% free)",
+            )
+            if request.accept_mimetypes.best == 'application/json' or request.is_json:
+                return jsonify({"error": "Critical disk space (<10% free). Cannot start a new campaign."}), 507
+            return redirect('/campaign')
         now = datetime.datetime.now().replace(microsecond=0)
         mode = (request.form.get('mode') or 'mobile').strip().lower()
         if mode not in ('mobile', 'static'):
@@ -1187,6 +1241,42 @@ def create_app() -> Flask:
         _notify_live_update(bump_campaigns=True)
         return redirect('/campaign')
 
+    @app.post('/campaign/<int:campaign_id>/pause')
+    def campaign_pause(campaign_id: int):
+        camp = db.session.execute(
+            db.select(Campaign).where(Campaign.id == campaign_id)
+        ).scalar()
+        if camp and camp.end is None:
+            now = datetime.datetime.now().replace(microsecond=0)
+            if camp.pause(now):
+                cname = camp.name or f"Campaign #{camp.id}"
+                db.session.add(Log(
+                    datetime=now,
+                    sensor="Campaign",
+                    description=f"Campaign #{camp.id} paused: {cname}",
+                ))
+                db.session.commit()
+                _notify_live_update(bump_campaigns=True)
+        return redirect('/campaign')
+
+    @app.post('/campaign/<int:campaign_id>/resume')
+    def campaign_resume(campaign_id: int):
+        camp = db.session.execute(
+            db.select(Campaign).where(Campaign.id == campaign_id)
+        ).scalar()
+        if camp and camp.end is None:
+            now = datetime.datetime.now().replace(microsecond=0)
+            if camp.resume(now):
+                cname = camp.name or f"Campaign #{camp.id}"
+                db.session.add(Log(
+                    datetime=now,
+                    sensor="Campaign",
+                    description=f"Campaign #{camp.id} resumed: {cname}",
+                ))
+                db.session.commit()
+                _notify_live_update(bump_campaigns=True)
+        return redirect('/campaign')
+
     @app.post('/campaign/<int:campaign_id>/stop')
     def campaign_stop(campaign_id: int):
         active_campaign = db.session.execute(
@@ -1194,6 +1284,7 @@ def create_app() -> Flask:
         ).scalar()
         if active_campaign and active_campaign.end is None:
             stop_dt = datetime.datetime.now().replace(microsecond=0)
+            active_campaign.close_open_pause(stop_dt)
             active_campaign.end = stop_dt
             cname = active_campaign.name or f"Campaign #{active_campaign.id}"
             db.session.add(Log(
@@ -1309,13 +1400,19 @@ def create_app() -> Flask:
                 "start": camp.start.isoformat(),
                 "end": camp.end.isoformat() if camp.end else None,
                 "is_live": camp.end is None,
+                "is_paused": camp.is_paused(),
             }
-            rows = db.session.execute(
+            ts_q = (
                 db.select(GasMeasurement)
                 .where(GasMeasurement.type == species)
                 .where(GasMeasurement.datetime >= start_dt)
                 .where(GasMeasurement.datetime <= end_dt)
-                .order_by(GasMeasurement.datetime.asc())
+            )
+            pause_clause = camp.exclude_paused_clause(GasMeasurement.datetime, end_dt)
+            if pause_clause is not None:
+                ts_q = ts_q.where(pause_clause)
+            rows = db.session.execute(
+                ts_q.order_by(GasMeasurement.datetime.asc())
             ).scalars().all()
         else:
             try:
@@ -1374,17 +1471,22 @@ def create_app() -> Flask:
         now = datetime.datetime.now()
         start_dt = camp.start
         end_dt = camp.end or now
-        duration_s = max(0, int((end_dt - start_dt).total_seconds()))
+        duration_s = camp.active_duration_seconds(end_dt)
 
         # Per-species stats
         alerts_cfg = load_settings().get("alerts", {})
         thresholds = alerts_cfg.get("thresholds", {}) if isinstance(alerts_cfg, dict) else {}
 
-        gas_rows = db.session.execute(
+        gas_q = (
             db.select(GasMeasurement.type, GasMeasurement.unit, GasMeasurement.datetime, GasMeasurement.concentration)
             .where(GasMeasurement.datetime >= start_dt)
             .where(GasMeasurement.datetime <= end_dt)
-            .order_by(GasMeasurement.datetime.asc())
+        )
+        gas_pause_clause = camp.exclude_paused_clause(GasMeasurement.datetime, end_dt)
+        if gas_pause_clause is not None:
+            gas_q = gas_q.where(gas_pause_clause)
+        gas_rows = db.session.execute(
+            gas_q.order_by(GasMeasurement.datetime.asc())
         ).all()
 
         by_species = {}
@@ -1439,11 +1541,16 @@ def create_app() -> Flask:
             avg_speed_kmh = 0.0
             track = []
         else:
-            loc_rows = db.session.execute(
+            loc_q = (
                 db.select(LocationMeasurement)
                 .where(LocationMeasurement.datetime >= start_dt)
                 .where(LocationMeasurement.datetime <= end_dt)
-                .order_by(LocationMeasurement.datetime.asc())
+            )
+            loc_pause_clause = camp.exclude_paused_clause(LocationMeasurement.datetime, end_dt)
+            if loc_pause_clause is not None:
+                loc_q = loc_q.where(loc_pause_clause)
+            loc_rows = db.session.execute(
+                loc_q.order_by(LocationMeasurement.datetime.asc())
             ).scalars().all()
             clean_locs = Interpolator.filter_plausible_locations(loc_rows)
 
@@ -1490,6 +1597,7 @@ def create_app() -> Flask:
                 "start": camp.start.isoformat(),
                 "end": camp.end.isoformat() if camp.end else None,
                 "is_live": camp.end is None,
+                "is_paused": camp.is_paused(),
                 "duration_s": duration_s,
             },
             "distance_km": distance_km,
@@ -1708,6 +1816,7 @@ def create_app() -> Flask:
             "paused": paused,
             "campaigns_version": camp_ver,
             "settings_version": sett_ver,
+            "storage": _check_disk_space_guard(),
             "gas": gas_data,
             "location": loc_data,
             "wind": wind_data,
@@ -1872,6 +1981,9 @@ def create_app() -> Flask:
         session["unlocked_at"] = time.time()
         return jsonify({"status": "saved"})
 
+    storage_cache = {"at": 0.0, "data": None}
+    storage_cache_lock = threading.Lock()
+
     def _get_storage_status() -> dict:
         db_size_mb = None
         disk_target = os.path.dirname(__file__)
@@ -1893,19 +2005,56 @@ def create_app() -> Flask:
             total_gb = round(du.total / (1024 ** 3), 2)
             free_gb = round(du.free / (1024 ** 3), 2)
             free_pct = round((du.free / du.total) * 100.0, 1) if du.total > 0 else 0.0
-            low_disk = free_pct < 10.0
+            low_disk = free_pct < 20.0
+            critical_disk = free_pct < 10.0
         except OSError:
             total_gb = None
             free_gb = None
             free_pct = None
             low_disk = False
+            critical_disk = False
         return {
             "db_size_mb": db_size_mb,
             "total_gb": total_gb,
             "free_gb": free_gb,
             "free_pct": free_pct,
             "low_disk": low_disk,
+            "critical_disk": critical_disk,
         }
+
+    def _check_disk_space_guard(force: bool = False) -> dict:
+        now_mono = time.monotonic()
+        with storage_cache_lock:
+            if not force and storage_cache["data"] is not None and (now_mono - storage_cache["at"]) < 15.0:
+                return storage_cache["data"]
+        status = _get_storage_status()
+        with storage_cache_lock:
+            storage_cache["at"] = now_mono
+            storage_cache["data"] = status
+        if status.get("critical_disk"):
+            try:
+                active_camps = db.session.execute(
+                    db.select(Campaign).where(Campaign.end.is_(None))
+                ).scalars().all()
+                if active_camps:
+                    stop_dt = datetime.datetime.now().replace(microsecond=0)
+                    for ac in active_camps:
+                        ac.close_open_pause(stop_dt)
+                        ac.end = stop_dt
+                        cname = ac.name or f"Campaign #{ac.id}"
+                        db.session.add(Log(
+                            datetime=stop_dt,
+                            sensor="Server",
+                            description=(
+                                f"Auto-stopped campaign #{ac.id} ({cname}): "
+                                f"critical disk space ({status.get('free_pct')}% free)"
+                            ),
+                        ))
+                    db.session.commit()
+                    _notify_live_update(bump_campaigns=True)
+            except Exception:
+                db.session.rollback()
+        return status
 
     @app.get('/api/logs')
     def api_logs():
@@ -2942,12 +3091,17 @@ def create_app() -> Flask:
                 writer = csv.writer(out)
                 writer.writerow(['datetime', 'type', 'concentration', 'unit', 'latitude', 'longitude', 'heading', 'speed', 'wind_speed', 'wind_heading'])
                 row_count = 0
+                gas_csv_q = (
+                    db.select(GasMeasurement)
+                    .where(GasMeasurement.datetime >= start_dt)
+                    .where(GasMeasurement.datetime <= end_dt)
+                )
+                csv_pause_clause = target.exclude_paused_clause(GasMeasurement.datetime, end_dt)
+                if csv_pause_clause is not None:
+                    gas_csv_q = gas_csv_q.where(csv_pause_clause)
                 gases_iter = (
                     db.session.execute(
-                        db.select(GasMeasurement)
-                        .where(GasMeasurement.datetime >= start_dt)
-                        .where(GasMeasurement.datetime <= end_dt)
-                        .order_by(GasMeasurement.datetime.asc())
+                        gas_csv_q.order_by(GasMeasurement.datetime.asc())
                     )
                     .scalars()
                     .yield_per(500)
@@ -3022,13 +3176,18 @@ def create_app() -> Flask:
             for t_idx, gas_type in enumerate(gas_types):
                 prefix = ',\n    ' if t_idx > 0 else '\n    '
                 yield prefix + json.dumps(gas_type, allow_nan=False) + ': ['
+                gas_json_q = (
+                    db.select(GasMeasurement)
+                    .where(GasMeasurement.datetime >= start_dt)
+                    .where(GasMeasurement.datetime <= end_dt)
+                    .where(GasMeasurement.type == gas_type)
+                )
+                json_pause_clause = target.exclude_paused_clause(GasMeasurement.datetime, end_dt)
+                if json_pause_clause is not None:
+                    gas_json_q = gas_json_q.where(json_pause_clause)
                 gases_iter = (
                     db.session.execute(
-                        db.select(GasMeasurement)
-                        .where(GasMeasurement.datetime >= start_dt)
-                        .where(GasMeasurement.datetime <= end_dt)
-                        .where(GasMeasurement.type == gas_type)
-                        .order_by(GasMeasurement.datetime.asc())
+                        gas_json_q.order_by(GasMeasurement.datetime.asc())
                     )
                     .scalars()
                     .yield_per(500)
@@ -3243,6 +3402,7 @@ def create_app() -> Flask:
             ("location_label", "TEXT"),
             ("fixed_lat", "REAL"),
             ("fixed_lon", "REAL"),
+            ("paused_intervals", "TEXT"),
         ):
             if col_name not in existing_camp_cols:
                 db.session.execute(db.text(f"ALTER TABLE campaign ADD COLUMN {col_name} {col_ddl}"))
@@ -3274,6 +3434,7 @@ def create_app() -> Flask:
                     if mx is not None:
                         latest_candidates.append(mx)
                 closed_at = (max(latest_candidates) if latest_candidates else oc.start).replace(microsecond=0)
+                oc.close_open_pause(closed_at)
                 oc.end = closed_at
                 cname = oc.name or f"Campaign #{oc.id}"
                 db.session.add(Log(

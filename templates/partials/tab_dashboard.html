@@ -12,25 +12,27 @@
         </div>
         {% endif %}
 
-        {% if storage is defined and storage.low_disk %}
-        <div class="card" id="low-disk-warning" style="border-color: rgba(220, 38, 38, 0.55); background: #fef2f2; padding: 12px 16px; color: #991b1b; font-size: 0.88rem; font-weight: 600;">
-            &#9888; Low disk space: {{ storage.free_gb }} GB free ({{ storage.free_pct }}% remaining). Export older campaigns or prune old logs in Diagnostics.
+        <div class="card" id="critical-disk-warning" style="display:{{ 'block' if (storage is defined and storage.critical_disk) else 'none' }}; border-color: rgba(220, 38, 38, 0.65); background: #fef2f2; padding: 12px 16px; color: #991b1b; font-size: 0.88rem; font-weight: 600;">
+            &#9888; Critical disk space (<span id="critical-disk-text">{% if storage is defined and storage.free_gb is not none %}{{ storage.free_gb }} GB free, {{ storage.free_pct }}% remaining{% else %}&lt;10% remaining{% endif %}</span>). Active campaigns have been auto-stopped and starting new campaigns is disabled until space is freed.
         </div>
-        {% endif %}
+        <div class="card" id="low-disk-warning" style="display:{{ 'block' if (storage is defined and storage.low_disk and not storage.critical_disk) else 'none' }}; border-color: rgba(217, 119, 6, 0.55); background: #fffbeb; padding: 12px 16px; color: #92400e; font-size: 0.88rem; font-weight: 600;">
+            &#9888; Low disk space (<span id="low-disk-text">{% if storage is defined and storage.free_gb is not none %}{{ storage.free_gb }} GB free, {{ storage.free_pct }}% remaining{% else %}&lt;20% remaining{% endif %}</span>). Export older campaigns or prune old logs in Diagnostics.
+        </div>
 
         <!-- Active Campaign Banner (if any campaign has no end time) -->
         <div id="active-campaigns-container">
         {% set active_campaigns = campaigns | selectattr('end', 'none') | list %}
         {% for ac in active_campaigns %}
-        <div class="card active-banner" {% if not enable_measurements %}style="border-color: rgba(217, 119, 6, 0.55); background: linear-gradient(135deg, rgba(217, 119, 6, 0.08), var(--surface));"{% endif %}>
+        {% set ac_paused = ac.is_paused() %}
+        <div class="card active-banner" {% if ac_paused %}style="border-color: rgba(217, 119, 6, 0.55); background: linear-gradient(135deg, rgba(217, 119, 6, 0.08), var(--surface));"{% endif %}>
             <div class="active-info">
                 <h3>
-                    <span class="dot {{ 'live' if enable_measurements else 'stale' }}"></span>
+                    <span class="dot {{ 'stale' if ac_paused else 'live' }}"></span>
                     Active: {{ ac.name or ('Campaign #' ~ ac.id) }}
                     {% if ac.mode == 'static' %}
                         <span class="badge" style="margin-left:4px;background:rgba(139,92,246,0.15);color:#7c3aed;">Static</span>
                     {% endif %}
-                    {% if not enable_measurements %}
+                    {% if ac_paused %}
                         <span class="badge-warn">PAUSED</span>
                     {% endif %}
                 </h3>
@@ -42,13 +44,13 @@
                 {% else %}
                     <a class="btn btn-primary" href="/map/{{ ac.id }}">Open Live Map</a>
                 {% endif %}
-                {% if enable_measurements %}
-                    <form action="/enable-measurements/0" method="post" style="margin:0;">
-                        <button type="submit" class="btn btn-ghost">Pause Recording</button>
+                {% if ac_paused %}
+                    <form action="/campaign/{{ ac.id }}/resume" method="post" style="margin:0;">
+                        <button type="submit" class="btn btn-success">Resume</button>
                     </form>
                 {% else %}
-                    <form action="/enable-measurements/1" method="post" style="margin:0;">
-                        <button type="submit" class="btn btn-success">Resume Recording</button>
+                    <form action="/campaign/{{ ac.id }}/pause" method="post" style="margin:0;">
+                        <button type="submit" class="btn btn-ghost">Pause</button>
                     </form>
                 {% endif %}
                 <a class="btn btn-ghost" href="/campaign/{{ ac.id }}/download?format=json">JSON</a>
@@ -99,11 +101,11 @@
                     </div>
                     <div>
                         <label for="quick-fixed-lat">Latitude (optional)</label>
-                        <input type="number" name="fixed_lat" id="quick-fixed-lat" step="any" placeholder="48.1351">
+                        <input type="number" name="fixed_lat" id="quick-fixed-lat" step="any" value="48.150694" placeholder="48.150694">
                     </div>
                     <div>
                         <label for="quick-fixed-lon">Longitude (optional)</label>
-                        <input type="number" name="fixed_lon" id="quick-fixed-lon" step="any" placeholder="11.5820">
+                        <input type="number" name="fixed_lon" id="quick-fixed-lon" step="any" value="11.569111" placeholder="11.569111">
                     </div>
                     <div>
                         <button type="button" class="btn btn-ghost" id="use-current-gps-btn" style="width:100%;">Use Current GPS</button>
@@ -123,7 +125,7 @@
                         <input type="text" name="description" id="quick-desc" placeholder="Route or notes">
                     </div>
                     <div>
-                        <button type="submit" class="btn btn-success" style="width:100%;">Start Now</button>
+                        <button type="submit" id="start-campaign-submit" class="btn btn-success" style="width:100%;" {% if storage is defined and storage.critical_disk %}disabled title="Disk space critical (&lt;10% free)"{% endif %}>Start Now</button>
                     </div>
                 </div>
             </form>
@@ -195,6 +197,8 @@
                             <td class="camp-time">
                                 {% if campaign.end %}
                                     {{ campaign.end.strftime('%Y.%m.%d %H:%M') }}
+                                {% elif campaign.is_paused() %}
+                                    <span class="badge-warn">PAUSED</span>
                                 {% else %}
                                     <span class="badge-live">LIVE</span>
                                 {% endif %}
