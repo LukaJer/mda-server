@@ -3063,14 +3063,19 @@ def create_app() -> Flask:
         end_dt = target.end or datetime.datetime.now()
         fmt = request.args.get('format', 'json').lower()
 
+        is_static = (target.mode == 'static')
         buf = datetime.timedelta(seconds=15)
-        locs = db.session.execute(
-            db.select(LocationMeasurement)
-            .where(LocationMeasurement.datetime >= start_dt - buf)
-            .where(LocationMeasurement.datetime <= end_dt + buf)
-            .order_by(LocationMeasurement.datetime.asc())
-        ).scalars().all()
-        loc_times = [l.datetime for l in locs]
+        if is_static:
+            locs = []
+            loc_times = []
+        else:
+            locs = db.session.execute(
+                db.select(LocationMeasurement)
+                .where(LocationMeasurement.datetime >= start_dt - buf)
+                .where(LocationMeasurement.datetime <= end_dt + buf)
+                .order_by(LocationMeasurement.datetime.asc())
+            ).scalars().all()
+            loc_times = [l.datetime for l in locs]
 
         safe_name = re.sub(r'[^A-Za-z0-9._-]+', '_', target.name or f'campaign_{target.id}').strip('_')
         base_fname = f"{safe_name}_{start_dt.strftime('%Y-%m-%d_%H-%M')}"
@@ -3159,6 +3164,10 @@ def create_app() -> Flask:
             'name': target.name,
             'author': target.author,
             'description': target.description,
+            'mode': target.mode or 'mobile',
+            'fixed_lat': target.fixed_lat,
+            'fixed_lon': target.fixed_lon,
+            'location_label': target.location_label,
             'start': start_dt.isoformat(),
             'end': target.end.isoformat() if target.end else None,
         }
@@ -3201,8 +3210,8 @@ def create_app() -> Flask:
                         'type': g.type,
                         'concentration': _finite_float(g.concentration),
                         'unit': g.unit,
-                        'latitude': _finite_float(loc.latitude) if loc else None,
-                        'longitude': _finite_float(loc.longitude) if loc else None,
+                        'latitude': _finite_float(loc.latitude) if loc else (_finite_float(target.fixed_lat) if is_static else None),
+                        'longitude': _finite_float(loc.longitude) if loc else (_finite_float(target.fixed_lon) if is_static else None),
                         'heading': _finite_float(loc.heading) if loc else None,
                         'speed': _finite_float(loc.speed) if loc else None,
                     }
