@@ -258,19 +258,34 @@ function ensureViewerMap() {
     if (mb && mb.filename) {
         const fmt = String(mb.format || 'pbf').toLowerCase();
         if ((fmt === 'pbf' || fmt === 'mvt') && typeof L.maplibreGL === 'function') {
-            const tileUrl = `${window.location.origin}/tiles/mbtiles/${encodeURIComponent(mb.filename)}/{z}/{x}/{y}.pbf`;
-            tileLayers.MBTiles = L.maplibreGL({ style: buildViewerVectorStyle(tileUrl, mb.minzoom ?? 0, mb.maxzoom ?? 14, false), interactive: false });
-            tileLayers.MBTilesG = L.maplibreGL({ style: buildViewerVectorStyle(tileUrl, mb.minzoom ?? 0, mb.maxzoom ?? 14, true), interactive: false });
+            try {
+                const tileUrl = `${window.location.origin}/tiles/mbtiles/${encodeURIComponent(mb.filename)}/{z}/{x}/{y}.pbf`;
+                tileLayers.MBTiles = L.maplibreGL({ style: buildViewerVectorStyle(tileUrl, mb.minzoom ?? 0, mb.maxzoom ?? 14, false), interactive: false });
+                tileLayers.MBTilesG = L.maplibreGL({ style: buildViewerVectorStyle(tileUrl, mb.minzoom ?? 0, mb.maxzoom ?? 14, true), interactive: false });
+            } catch (err) {
+                console.error('Failed to initialize viewer MBTiles vector layers:', err);
+            }
         } else if (fmt !== 'pbf' && fmt !== 'mvt') {
-            const rLayer = L.tileLayer(`/tiles/mbtiles/${encodeURIComponent(mb.filename)}/{z}/{x}/{y}.${fmt}`, { minZoom: mb.minzoom ?? 0, maxZoom: 19, maxNativeZoom: mb.maxzoom ?? 18 });
-            tileLayers.MBTiles = rLayer;
-            tileLayers.MBTilesG = rLayer;
+            const tileUrl = `/tiles/mbtiles/${encodeURIComponent(mb.filename)}/{z}/{x}/{y}.${fmt}`;
+            const rasterOpts = { minZoom: mb.minzoom ?? 0, maxZoom: 19, maxNativeZoom: mb.maxzoom ?? 18 };
+            tileLayers.MBTiles = L.tileLayer(tileUrl, rasterOpts);
+            tileLayers.MBTilesG = L.tileLayer(tileUrl, { ...rasterOpts, className: 'mbtiles-grayscale' });
         }
     }
     const defKey = (MAP_RUNTIME?.default_layer && tileLayers[MAP_RUNTIME.default_layer])
         ? MAP_RUNTIME.default_layer
-        : (tileLayers.MBTiles ? 'MBTiles' : 'OSM');
-    tileLayers[defKey].addTo(viewerMap);
+        : (tileLayers.MBTiles ? 'MBTiles' : (tileLayers.Local ? 'Local' : 'OSM'));
+    try {
+        tileLayers[defKey].addTo(viewerMap);
+    } catch (err) {
+        console.error(`Failed to add viewer default layer "${defKey}", falling back:`, err);
+        const fallbackKey = tileLayers.Local ? 'Local' : 'OSM';
+        if (defKey !== fallbackKey) {
+            try { viewerMap.removeLayer(tileLayers[defKey]); } catch (_) {}
+            delete tileLayers[defKey];
+            tileLayers[fallbackKey].addTo(viewerMap);
+        }
+    }
     L.control.layers(tileLayers).addTo(viewerMap);
 
     viewerTrackGroup = L.layerGroup().addTo(viewerMap);
@@ -358,6 +373,26 @@ function syncMapCursorToTime(targetMs) {
     if (!viewerMap.hasLayer(viewerSyncMarker)) viewerSyncMarker.addTo(viewerMap);
 }
 
+function renderViewerNotes(isStatic, hasFixedCoords) {
+    if (!viewerNotesGroup || !viewerNotes.length) return;
+    viewerNotes.forEach(n => {
+        const lat = Number.isFinite(n.lat) ? n.lat : (isStatic && hasFixedCoords ? tsCampaignMeta.fixed_lat : null);
+        const lon = Number.isFinite(n.lon) ? n.lon : (isStatic && hasFixedCoords ? tsCampaignMeta.fixed_lon : null);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        const pinIcon = L.divIcon({
+            className: 'viewer-note-pin',
+            html: `<svg width="24" height="32" viewBox="0 0 24 32" xmlns="http://www.w3.org/2000/svg"><path d="M12 1C6.5 1 2 5.5 2 11c0 7.5 10 19 10 19s10-11.5 10-19C22 5.5 17.5 1 12 1z" fill="#f59e0b" stroke="#ffffff" stroke-width="2"/><circle cx="12" cy="11" r="4" fill="#ffffff"/></svg>`,
+            iconSize: [24, 32],
+            iconAnchor: [12, 32],
+            popupAnchor: [0, -30],
+        });
+        const tStr = new Date(n.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+        L.marker([lat, lon], { icon: pinIcon })
+            .bindPopup(`<strong>${escapeHtml(n.label || 'Tag')}</strong><br><small>${tStr}</small>${n.note ? '<br>' + escapeHtml(n.note) : ''}`)
+            .addTo(viewerNotesGroup);
+    });
+}
+
 function renderViewerMap() {
     if (!viewerMapCard) return;
     if (!tsCampaignId || !tsCampaignMeta) {
@@ -374,7 +409,7 @@ function renderViewerMap() {
     viewerMapCard.style.display = '';
     ensureViewerMap();
     if (!viewerMap) return;
-    setTimeout(() => viewerMap.invalidateSize(), 50);
+    viewerMap.invalidateSize(false);
 
     viewerTrackGroup.clearLayers();
     viewerNotesGroup.clearLayers();
@@ -385,6 +420,7 @@ function renderViewerMap() {
         L.circleMarker(ll, { radius: 9, color: '#ffffff', weight: 2, fillColor: '#7c3aed', fillOpacity: 0.9 })
             .bindPopup(`<strong>${escapeHtml(tsCampaignMeta.name)}</strong><br>${escapeHtml(tsCampaignMeta.location_label || 'Fixed Location')}`)
             .addTo(viewerTrackGroup);
+        renderViewerNotes(true, true);
         if (viewerMapNeedsFit) {
             viewerMap.setView(ll, 15);
             viewerMapNeedsFit = false;
@@ -429,20 +465,7 @@ function renderViewerMap() {
     }
 
     // Field Note teardrop pins
-    viewerNotes.forEach(n => {
-        if (typeof n.lat !== 'number' || typeof n.lon !== 'number') return;
-        const pinIcon = L.divIcon({
-            className: 'viewer-note-pin',
-            html: `<svg width="24" height="32" viewBox="0 0 24 32" xmlns="http://www.w3.org/2000/svg"><path d="M12 1C6.5 1 2 5.5 2 11c0 7.5 10 19 10 19s10-11.5 10-19C22 5.5 17.5 1 12 1z" fill="#f59e0b" stroke="#ffffff" stroke-width="2"/><circle cx="12" cy="11" r="4" fill="#ffffff"/></svg>`,
-            iconSize: [24, 32],
-            iconAnchor: [12, 32],
-            popupAnchor: [0, -30],
-        });
-        const tStr = new Date(n.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-        L.marker([n.lat, n.lon], { icon: pinIcon })
-            .bindPopup(`<strong>${escapeHtml(n.label || 'Tag')}</strong><br><small>${tStr}</small>${n.note ? '<br>' + escapeHtml(n.note) : ''}`)
-            .addTo(viewerNotesGroup);
-    });
+    renderViewerNotes(false, false);
 
     if (viewerMapNeedsFit && latlngs.length) {
         viewerMap.fitBounds(L.latLngBounds(latlngs), { padding: [24, 24] });
@@ -461,7 +484,21 @@ function renderViewerMap() {
     }
 }
 
-async function loadCampaignSummary(campaignId) {
+function resetViewerToLive() {
+    tsCampaignId = null;
+    tsCampaignMeta = null;
+    viewerTrack = [];
+    viewerNotes = [];
+    viewerStatsList = [];
+    tsHoverIdx = -1;
+    resetTimeseriesZoom();
+    initTimeseriesControls(null);
+    syncTimeseriesHeader();
+    loadTimeseries();
+}
+
+async function loadCampaignSummary(campaignId, options = {}) {
+    const { preserveView = false } = options;
     const seq = ++tsSummarySeq;
     if (!campaignId) {
         viewerTrack = [];
@@ -474,7 +511,12 @@ async function loadCampaignSummary(campaignId) {
     }
     try {
         const resp = await fetch(`/api/campaign/${encodeURIComponent(campaignId)}/summary`);
-        if (!resp.ok || seq !== tsSummarySeq) return;
+        if (seq !== tsSummarySeq) return;
+        if (resp.status === 404) {
+            resetViewerToLive();
+            return;
+        }
+        if (!resp.ok) return;
         const data = await resp.json();
         if (seq !== tsSummarySeq) return;
         tsCampaignMeta = data.campaign || tsCampaignMeta;
@@ -526,7 +568,9 @@ async function loadCampaignSummary(campaignId) {
 
         renderViewerStatsTable();
         syncTimeseriesHeader();
-        viewerMapNeedsFit = true;
+        if (!preserveView) {
+            viewerMapNeedsFit = true;
+        }
         await loadTimeseries();
     } catch (e) {}
 }
@@ -548,32 +592,14 @@ viewerCampaignSel?.addEventListener('change', () => {
     tsHoverIdx = -1;
     resetTimeseriesZoom();
     if (!val) {
-        tsCampaignId = null;
-        tsCampaignMeta = null;
-        viewerTrack = [];
-        viewerNotes = [];
-        viewerStatsList = [];
-        initTimeseriesControls(null);
-        syncTimeseriesHeader();
-        loadTimeseries();
+        resetViewerToLive();
     } else {
         tsCampaignId = parseInt(val, 10);
         loadCampaignSummary(tsCampaignId);
     }
 });
 
-tsBackLiveBtn?.addEventListener('click', () => {
-    tsCampaignId = null;
-    tsCampaignMeta = null;
-    viewerTrack = [];
-    viewerNotes = [];
-    viewerStatsList = [];
-    tsHoverIdx = -1;
-    resetTimeseriesZoom();
-    initTimeseriesControls(null);
-    syncTimeseriesHeader();
-    loadTimeseries();
-});
+tsBackLiveBtn?.addEventListener('click', resetViewerToLive);
 
 function zoomTimeseriesBy(factor, anchorFrac = 0.5) {
     if (!tsPlotBounds) return;
@@ -975,7 +1001,7 @@ function drawTimeseries() {
     ctx.fill();
 
     // Drag-to-zoom selection band
-    if (tsDragStartX !== null && tsDragCurX !== null) {
+    if (tsDragStartX !== null && tsDragCurX !== null && Math.abs(tsDragCurX - tsDragStartX) >= 10) {
         const rx = Math.min(tsDragStartX, tsDragCurX);
         const rw = Math.abs(tsDragCurX - tsDragStartX);
         ctx.save();
@@ -988,7 +1014,7 @@ function drawTimeseries() {
     }
 
     // Hover crosshair & point highlight
-    if (tsHoverIdx >= 0 && tsHoverIdx < tsPoints.length && tsDragStartX === null) {
+    if (tsHoverIdx >= 0 && tsHoverIdx < tsPoints.length && (tsDragStartX === null || Math.abs((tsDragCurX ?? tsDragStartX) - tsDragStartX) < 10)) {
         const hp = tsPoints[tsHoverIdx];
         if (hp.t >= startMs && hp.t <= endMs) {
             const hx = xOf(hp.t);
@@ -1073,7 +1099,7 @@ async function loadTimeseries() {
 
 function appendTimeseriesFromLive(gasMap) {
     if (!tsSpecies || !gasMap) return;
-    if (tsCampaignId && tsCampaignMeta && !tsCampaignMeta.is_live) return;
+    if (tsCampaignId && tsCampaignMeta && (!tsCampaignMeta.is_live || tsCampaignMeta.is_paused)) return;
     let dirty = false;
     if (gasMap[tsSpecies]) {
         const entry = gasMap[tsSpecies];
@@ -1097,11 +1123,47 @@ function appendTimeseriesFromLive(gasMap) {
             }
         }
     }
+    if (!tsCampaignId) {
+        const cutoffMs = Date.now() - tsMinutes * 60 * 1000;
+        if (tsPoints.length && tsPoints[0].t < cutoffMs) {
+            tsPoints = tsPoints.filter(p => p.t >= cutoffMs);
+        }
+        if (tsPoints2.length && tsPoints2[0].t < cutoffMs) {
+            tsPoints2 = tsPoints2.filter(p => p.t >= cutoffMs);
+        }
+    }
     if (dirty) drawTimeseries();
 }
 
-tsCanvas?.addEventListener('mousedown', (e) => {
-    if (!tsPlotBounds || e.button !== 0) return;
+if (tsCanvas) {
+    tsCanvas.style.touchAction = 'none';
+}
+
+let tsActivePointerId = null;
+let tsActivePointerType = 'mouse';
+
+function scrubTimeseriesAtX(mx) {
+    if (!tsPoints.length || !tsPlotBounds) return;
+    const { padL, plotW, startMs, endMs } = tsPlotBounds;
+    const frac = Math.min(1, Math.max(0, (mx - padL) / Math.max(1, plotW)));
+    const targetT = startMs + frac * (endMs - startMs);
+    const bestIdx = findNearestPointIdx(tsPoints, targetT);
+    tsHoverIdx = bestIdx;
+    drawTimeseries();
+    if (bestIdx >= 0) {
+        showTimeseriesTooltipForIdx(bestIdx, mx);
+        syncMapCursorToTime(tsPoints[bestIdx].t);
+    }
+}
+
+tsCanvas?.addEventListener('pointerdown', (e) => {
+    if (!tsPlotBounds) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (tsActivePointerId !== null && tsActivePointerId !== e.pointerId) return;
+    tsActivePointerId = e.pointerId;
+    tsActivePointerType = e.pointerType || 'mouse';
+    try { tsCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+
     const rect = tsCanvas.getBoundingClientRect();
     const rawMx = e.clientX - rect.left;
     if (rawMx <= tsPlotBounds.padL) {
@@ -1116,7 +1178,11 @@ tsCanvas?.addEventListener('mousedown', (e) => {
     const mx = Math.min(tsPlotBounds.padL + tsPlotBounds.plotW, Math.max(tsPlotBounds.padL, rawMx));
     tsDragStartX = mx;
     tsDragCurX = mx;
-    if (tsTooltipEl) tsTooltipEl.style.display = 'none';
+    if (tsActivePointerType !== 'mouse') {
+        scrubTimeseriesAtX(mx);
+    } else if (tsTooltipEl) {
+        tsTooltipEl.style.display = 'none';
+    }
 });
 
 tsCanvas?.addEventListener('dblclick', (e) => {
@@ -1129,15 +1195,45 @@ tsCanvas?.addEventListener('dblclick', (e) => {
     }
 });
 
-window.addEventListener('mousemove', (e) => {
-    if (tsYDragStartY === null || tsYDragStartMax === null) return;
-    const dy = e.clientY - tsYDragStartY;
-    tsCustomYMax = Math.max(0.05, tsYDragStartMax * Math.exp(dy * 0.008));
-    syncTimeseriesHeader();
-    drawTimeseries();
+tsCanvas?.addEventListener('pointermove', (e) => {
+    if (tsYDragStartY !== null && tsYDragStartMax !== null) {
+        if (tsActivePointerId !== null && e.pointerId !== tsActivePointerId) return;
+        const dy = e.clientY - tsYDragStartY;
+        tsCustomYMax = Math.max(0.05, tsYDragStartMax * Math.exp(dy * 0.008));
+        syncTimeseriesHeader();
+        drawTimeseries();
+        return;
+    }
+    if (!tsPoints.length || !tsPlotBounds) return;
+    const rect = tsCanvas.getBoundingClientRect();
+    const rawMx = e.clientX - rect.left;
+    tsCanvas.style.cursor = (rawMx <= tsPlotBounds.padL && tsDragStartX === null) ? 'ns-resize' : 'crosshair';
+    if (tsDragStartX !== null) {
+        if (tsActivePointerId !== null && e.pointerId !== tsActivePointerId) return;
+        const clampedMx = Math.min(tsPlotBounds.padL + tsPlotBounds.plotW, Math.max(tsPlotBounds.padL, rawMx));
+        tsDragCurX = clampedMx;
+        if (tsActivePointerType !== 'mouse' && Math.abs(tsDragCurX - tsDragStartX) < 10) {
+            scrubTimeseriesAtX(clampedMx);
+        } else {
+            if (tsTooltipEl) tsTooltipEl.style.display = 'none';
+            drawTimeseries();
+        }
+        return;
+    }
+    if (e.pointerType === 'mouse') {
+        scrubTimeseriesAtX(rawMx);
+    }
 });
 
-window.addEventListener('mouseup', () => {
+function finishCanvasPointer(e) {
+    if (tsActivePointerId !== null && e.pointerId !== tsActivePointerId) return;
+    try {
+        if (tsCanvas && tsCanvas.hasPointerCapture && tsCanvas.hasPointerCapture(e.pointerId)) {
+            tsCanvas.releasePointerCapture(e.pointerId);
+        }
+    } catch (_) {}
+    tsActivePointerId = null;
+
     if (tsYDragStartY !== null) {
         tsYDragStartY = null;
         tsYDragStartMax = null;
@@ -1149,7 +1245,8 @@ window.addEventListener('mouseup', () => {
         return;
     }
     const dx = Math.abs(tsDragCurX - tsDragStartX);
-    if (dx >= 10) {
+    const canceled = e.type === 'pointercancel';
+    if (!canceled && dx >= 10) {
         const { padL, plotW, startMs, endMs } = tsPlotBounds;
         const x1 = Math.min(tsDragStartX, tsDragCurX);
         const x2 = Math.max(tsDragStartX, tsDragCurX);
@@ -1167,7 +1264,10 @@ window.addEventListener('mouseup', () => {
     tsDragStartX = null;
     tsDragCurX = null;
     drawTimeseries();
-});
+}
+
+tsCanvas?.addEventListener('pointerup', finishCanvasPointer);
+tsCanvas?.addEventListener('pointercancel', finishCanvasPointer);
 
 tsCanvas?.addEventListener('wheel', (e) => {
     if (!tsPlotBounds || !tsPoints.length) return;
@@ -1188,35 +1288,14 @@ tsCanvas?.addEventListener('wheel', (e) => {
     zoomTimeseriesBy(e.deltaY < 0 ? 0.65 : 1.5, anchorFrac);
 }, { passive: false });
 
-tsCanvas?.addEventListener('mousemove', (e) => {
-    if (tsYDragStartY !== null || !tsPoints.length || !tsPlotBounds) return;
-    const rect = tsCanvas.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    tsCanvas.style.cursor = (mx <= tsPlotBounds.padL && tsDragStartX === null) ? 'ns-resize' : 'crosshair';
-    if (tsDragStartX !== null) {
-        tsDragCurX = Math.min(tsPlotBounds.padL + tsPlotBounds.plotW, Math.max(tsPlotBounds.padL, mx));
-        drawTimeseries();
-        return;
-    }
-    const { padL, plotW, startMs, endMs } = tsPlotBounds;
-    const frac = Math.min(1, Math.max(0, (mx - padL) / Math.max(1, plotW)));
-    const targetT = startMs + frac * (endMs - startMs);
-    const bestIdx = findNearestPointIdx(tsPoints, targetT);
-    tsHoverIdx = bestIdx;
-    drawTimeseries();
-    if (bestIdx >= 0) {
-        showTimeseriesTooltipForIdx(bestIdx, mx);
-        syncMapCursorToTime(tsPoints[bestIdx].t);
-    }
-});
-
-tsCanvas?.addEventListener('mouseleave', () => {
+tsCanvas?.addEventListener('pointerleave', (e) => {
+    if (e.pointerType !== 'mouse' || tsDragStartX !== null || tsYDragStartY !== null) return;
     tsHoverIdx = -1;
     if (tsTooltipEl) tsTooltipEl.style.display = 'none';
     if (viewerSyncMarker && viewerMap && viewerMap.hasLayer(viewerSyncMarker)) {
         viewerMap.removeLayer(viewerSyncMarker);
     }
-    if (tsDragStartX === null) drawTimeseries();
+    drawTimeseries();
 });
 
 // Static Campaign Mode UI toggle & Use Current GPS button
@@ -1281,6 +1360,18 @@ window.addEventListener('resize', () => {
 
 initTimeseriesControls();
 loadTimeseries();
+
+let viewerLiveRefreshTimer = null;
+function scheduleViewerLiveRefresh() {
+    clearTimeout(viewerLiveRefreshTimer);
+    viewerLiveRefreshTimer = setTimeout(async () => {
+        if (!document.hidden && activeTab === 'plot' && tsCampaignId && tsCampaignMeta && tsCampaignMeta.is_live) {
+            await loadCampaignSummary(tsCampaignId, { preserveView: true });
+        }
+        scheduleViewerLiveRefresh();
+    }, 15000);
+}
+scheduleViewerLiveRefresh();
 
 buildTelemetryCards();
 startLiveStream();

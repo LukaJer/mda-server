@@ -9,6 +9,7 @@ export class Slider {
     private fetchTimer: any = null;
     private fetchController: AbortController | null = null;
     private activeDateKey: string | null = null;
+    private dateKeys: string[] = [];
 
     constructor(
         slider_id: string,
@@ -25,8 +26,11 @@ export class Slider {
     }
 
     public updateSliderMax() {
-        if ( this.data_map ) {
-            this.slider_element.max = (this.data_map.size - 1).toString();
+        if (this.data_map) {
+            this.dateKeys = Array.from(this.data_map.keys());
+            this.slider_element.max = Math.max(0, this.dateKeys.length - 1).toString();
+        } else {
+            this.dateKeys = [];
         }
     }
 
@@ -79,8 +83,8 @@ export class Slider {
 
     private updatePopup(index: number) {
         if (!this.data_map) return;
-        const dateKeys = Array.from(this.data_map.keys());
-        const selectedDate = dateKeys[index];
+        const selectedDate = this.dateKeys[index];
+        if (!selectedDate) return;
         const data = this.data_map.get(selectedDate);
         if (!data || !Number.isFinite(data.latitude) || !Number.isFinite(data.longitude)) return;
 

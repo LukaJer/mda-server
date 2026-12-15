@@ -21,12 +21,17 @@ export class LiveLocationMarker extends MeasurementPlotter {
         }
     
         updateMarkerPosition(measurement: any) {
-            this.marker.setRotationAngle(measurement.heading);
+            if (!measurement || !Number.isFinite(measurement.latitude) || !Number.isFinite(measurement.longitude)) {
+                return;
+            }
+            if (Number.isFinite(measurement.heading)) {
+                this.marker.setRotationAngle(measurement.heading);
+            }
             this.marker.setLatLng([measurement.latitude, measurement.longitude]);
         }
     
         getRequestUrl(): string {
-            const start = MeasurementPlotter.formatToISODateTime(this.start_datetime);
+            const start = this.getStartParam();
 
             if (this.end_datetime !== null) {
                 const end = MeasurementPlotter.formatToISODateTime(this.end_datetime);

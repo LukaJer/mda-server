@@ -433,7 +433,21 @@ async function refreshCampaignSections() {
         const curViewerSel = document.getElementById('viewer-campaign-select');
         if (newViewerSel && curViewerSel) {
             curViewerSel.innerHTML = newViewerSel.innerHTML;
-            curViewerSel.value = tsCampaignId ? String(tsCampaignId) : '';
+            const targetIdStr = tsCampaignId ? String(tsCampaignId) : '';
+            const stillExists = targetIdStr
+                ? Array.from(curViewerSel.options).some(opt => opt.value === targetIdStr)
+                : true;
+            if (tsCampaignId && !stillExists) {
+                curViewerSel.value = '';
+                if (typeof resetViewerToLive === 'function') {
+                    resetViewerToLive();
+                }
+            } else {
+                curViewerSel.value = targetIdStr;
+                if (tsCampaignId && typeof loadCampaignSummary === 'function') {
+                    loadCampaignSummary(tsCampaignId, { preserveView: true });
+                }
+            }
         }
     } catch (e) {} finally {
         campaignSyncInFlight = false;
@@ -718,6 +732,8 @@ function updateTelemetry(data) {
 let pollTimer = null;
 let liveSource = null;
 let liveFetchController = null;
+let livePollInFlight = false;
+let lastSseAttemptMs = 0;
 let sseFailCount = 0;
 let gpsHasLiveFix = false;
 let instrumentIssues = [];
@@ -729,6 +745,7 @@ function stopLiveStream() {
         liveFetchController.abort();
         liveFetchController = null;
     }
+    livePollInFlight = false;
     if (liveSource) {
         liveSource.onopen = null;
         liveSource.onmessage = null;
@@ -749,6 +766,7 @@ function startLiveStream() {
     }
     stopLiveStream();
     sseFailCount = 0;
+    lastSseAttemptMs = Date.now();
     const dot = document.getElementById('poll-dot');
     const status = document.getElementById('poll-status');
     const updated = document.getElementById('last-updated');
@@ -787,6 +805,23 @@ function startLiveStream() {
 document.getElementById('start-campaign-form')?.addEventListener('submit', (e) => {
     const warnings = [];
     const isStaticMode = Boolean(document.getElementById('camp-mode-static')?.checked);
+    if (isStaticMode) {
+        const latRaw = (document.getElementById('quick-fixed-lat')?.value || '').trim();
+        const lonRaw = (document.getElementById('quick-fixed-lon')?.value || '').trim();
+        if (latRaw !== '' || lonRaw !== '') {
+            const latVal = Number(latRaw);
+            const lonVal = Number(lonRaw);
+            if (
+                latRaw === '' || lonRaw === '' ||
+                !Number.isFinite(latVal) || !Number.isFinite(lonVal) ||
+                latVal < -90 || latVal > 90 || lonVal < -180 || lonVal > 180
+            ) {
+                alert('Please enter both a valid Latitude (-90 to 90) and Longitude (-180 to 180), or leave both blank.');
+                e.preventDefault();
+                return;
+            }
+        }
+    }
     if (!isStaticMode && GPS_ENABLED && !gpsHasLiveFix) {
         warnings.push('No live GPS fix — measurements will use local system time and will not have GPS coordinates until a fix is acquired.');
     }
@@ -805,19 +840,26 @@ document.getElementById('start-campaign-form')?.addEventListener('submit', (e) =
 });
 
 async function pollLive() {
-    if (document.hidden) return;
-    if (liveFetchController) {
-        liveFetchController.abort();
-        liveFetchController = null;
+    if (document.hidden || livePollInFlight || liveSource) return;
+    if (typeof EventSource !== 'undefined' && (Date.now() - lastSseAttemptMs) >= 30000) {
+        startLiveStream();
+        return;
     }
+
+    livePollInFlight = true;
     const ctrl = new AbortController();
     liveFetchController = ctrl;
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+        timedOut = true;
+        ctrl.abort();
+    }, 4000);
 
     const dot = document.getElementById('poll-dot');
     const status = document.getElementById('poll-status');
     const updated = document.getElementById('last-updated');
     let nextMs = IDLE_POLL_MS;
-    let aborted = false;
+    let canceledExternally = false;
 
     try {
         const resp = await fetch('/api/live', { signal: ctrl.signal });
@@ -829,24 +871,32 @@ async function pollLive() {
         status.textContent = 'Online';
         updated.textContent = `Updated ${new Date().toLocaleTimeString([], { hour12: false })}`;
     } catch (err) {
-        if (err && err.name === 'AbortError') {
-            aborted = true;
+        if (err && err.name === 'AbortError' && !timedOut) {
+            canceledExternally = true;
             return;
         }
         if (ctrl !== liveFetchController || liveSource) return;
         dot.className = 'dot offline';
         status.textContent = 'Server Unreachable';
     } finally {
+        clearTimeout(timeoutId);
         const isCurrent = (ctrl === liveFetchController);
         if (isCurrent) {
             liveFetchController = null;
+            livePollInFlight = false;
         }
-        if (isCurrent && !aborted && !document.hidden && !liveSource) {
+        if (isCurrent && !canceledExternally && !document.hidden && !liveSource) {
             clearTimeout(pollTimer);
             pollTimer = setTimeout(pollLive, nextMs);
         }
     }
 }
+
+window.addEventListener('online', () => {
+    if (!document.hidden && (!liveSource || liveSource.readyState === EventSource.CLOSED)) {
+        startLiveStream();
+    }
+});
 
 document.addEventListener('visibilitychange', () => {
     if (document.hidden) {

@@ -847,40 +847,78 @@ def create_app() -> Flask:
             if not any(s <= m.datetime <= e for s, e in eff)
         ]
 
+    def _paginated_measurement_response(raw_measurements, filtered_measurements, limit):
+        if len(raw_measurements) == 0:
+            return {"error": "No measurements available"}, 412
+        has_more = (
+            "1"
+            if (limit is not None and limit > 0 and len(raw_measurements) >= limit)
+            else "0"
+        )
+        next_start = raw_measurements[-1].datetime.isoformat()
+        if len(filtered_measurements) == 0:
+            if has_more == "1":
+                resp = jsonify([])
+                resp.headers["X-Has-More"] = has_more
+                resp.headers["X-Next-Start"] = next_start
+                return resp
+            return {"error": "No measurements available"}, 412
+        resp = jsonify([m.serialize() for m in filtered_measurements])
+        resp.headers["X-Has-More"] = has_more
+        resp.headers["X-Next-Start"] = next_start
+        return resp
+
     @app.get("/measurement/location")
     @timeit
-    @serialize
     def get_location_measurements():
-        measurement_request = Request(request.args)
-        measurements = LocationMeasurement.get_data(measurement_request)
-        measurements = _filter_paused_measurements(measurements, _resolve_request_campaign())
-        return Interpolator.filter_plausible_locations(measurements)
+        try:
+            measurement_request = Request(request.args)
+            raw_measurements = LocationMeasurement.get_data(measurement_request)
+            measurements = _filter_paused_measurements(raw_measurements, _resolve_request_campaign())
+            measurements = Interpolator.filter_plausible_locations(measurements)
+            return _paginated_measurement_response(raw_measurements, measurements, measurement_request.limit)
+        except KeyError:
+            return {"error": "Invalid measurement type"}, 415
+        except HttpException as error:
+            return {"error": str(error)}, error.error_code
+        except Exception as error:
+            return {"error": str(error)}, 500
 
     @app.get("/measurement/wind")
     @timeit
-    @serialize
     def get_wind_measurements():
-        measurement_request = Request(request.args)
-        measurements = WindMeasurement.get_data(measurement_request)
-        measurements = _filter_paused_measurements(measurements, _resolve_request_campaign())
+        try:
+            measurement_request = Request(request.args)
+            raw_measurements = WindMeasurement.get_data(measurement_request)
+            measurements = _filter_paused_measurements(raw_measurements, _resolve_request_campaign())
 
-        if not measurement_request.with_location or not measurements:
-            return measurements
+            if not measurements:
+                out = []
+            elif not measurement_request.with_location:
+                out = measurements
+            else:
+                buf = datetime.timedelta(seconds=Interpolator.MAX_INTERPOLATION_DISTANCE)
+                locations = LocationMeasurement.get_data(
+                    measurement_request,
+                    apply_limit=False,
+                    start_datetime=measurements[0].datetime - buf,
+                    end_datetime=measurements[-1].datetime + buf,
+                )
+                measurements_with_locations = Interpolator.interpolate_measurements(
+                    measurements, locations, WindMeasurementWithLocation)
+                if not measurement_request.t:
+                    out = measurements_with_locations
+                else:
+                    out = AverageWindMeasurementWithLocation.calculate_average_measurements(
+                        measurements_with_locations, measurement_request.t)
 
-        buf = datetime.timedelta(seconds=Interpolator.MAX_INTERPOLATION_DISTANCE)
-        locations = LocationMeasurement.get_data(
-            measurement_request,
-            apply_limit=False,
-            start_datetime=measurements[0].datetime - buf,
-            end_datetime=measurements[-1].datetime + buf,
-        )
-        measurements_with_locations = Interpolator.interpolate_measurements(
-            measurements, locations, WindMeasurementWithLocation)
-
-        if not measurement_request.t:
-            return measurements_with_locations
-        return AverageWindMeasurementWithLocation.calculate_average_measurements(
-            measurements_with_locations, measurement_request.t)
+            return _paginated_measurement_response(raw_measurements, out, measurement_request.limit)
+        except KeyError:
+            return {"error": "Invalid measurement type"}, 415
+        except HttpException as error:
+            return {"error": str(error)}, error.error_code
+        except Exception as error:
+            return {"error": str(error)}, 500
 
     @app.get("/api/measurement/at")
     def get_all_species_at():
@@ -1096,6 +1134,7 @@ def create_app() -> Flask:
     @app.route('/campaign',  methods=['POST', 'GET'])
     def campaign():
         if request.method == 'GET':
+            storage = _check_disk_space_guard(force=True)
             with live_cache_lock:
                 camp_ver = state_versions["campaigns"]
                 sett_ver = state_versions["settings"]
@@ -1138,7 +1177,7 @@ def create_app() -> Flask:
                 admin_unlocked=_is_admin_session_valid(),
                 campaigns_version=camp_ver,
                 settings_version=sett_ver,
-                storage=_check_disk_space_guard(force=True),
+                storage=storage,
                 recovered_campaigns=app.config.get("RECOVERED_CAMPAIGNS", []),
                 server_ips=_get_server_ips(),
                 now=now,
@@ -1644,13 +1683,14 @@ def create_app() -> Flask:
         now = datetime.datetime.now().replace(microsecond=0)
 
         if lat is None or lon is None or not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0) or (abs(lat) < 1e-6 and abs(lon) < 1e-6):
+            lat, lon = None, None
             # Check in-memory live_cache first, then latest LocationMeasurement within 60s
             with live_cache_lock:
                 c_loc = live_cache.get("location")
                 if c_loc is not None and (now - c_loc["datetime"]).total_seconds() <= 60:
                     c_lat = _finite_float(c_loc.get("latitude"))
                     c_lon = _finite_float(c_loc.get("longitude"))
-                    if c_lat is not None and c_lon is not None and not (abs(c_lat) < 1e-6 and abs(c_lon) < 1e-6):
+                    if c_lat is not None and c_lon is not None and -90.0 <= c_lat <= 90.0 and -180.0 <= c_lon <= 180.0 and not (abs(c_lat) < 1e-6 and abs(c_lon) < 1e-6):
                         lat, lon = c_lat, c_lon
             if lat is None or lon is None:
                 cutoff = now - datetime.timedelta(seconds=60)
@@ -1663,12 +1703,18 @@ def create_app() -> Flask:
                 if latest_loc is not None:
                     c_lat = _finite_float(latest_loc.latitude)
                     c_lon = _finite_float(latest_loc.longitude)
-                    if c_lat is not None and c_lon is not None and not (abs(c_lat) < 1e-6 and abs(c_lon) < 1e-6):
+                    if c_lat is not None and c_lon is not None and -90.0 <= c_lat <= 90.0 and -180.0 <= c_lon <= 180.0 and not (abs(c_lat) < 1e-6 and abs(c_lon) < 1e-6):
                         lat, lon = c_lat, c_lon
                     else:
                         lat, lon = None, None
                 else:
                     lat, lon = None, None
+
+        if (lat is None or lon is None) and camp.mode == "static" and camp.fixed_lat is not None and camp.fixed_lon is not None:
+            f_lat = _finite_float(camp.fixed_lat)
+            f_lon = _finite_float(camp.fixed_lon)
+            if f_lat is not None and f_lon is not None and -90.0 <= f_lat <= 90.0 and -180.0 <= f_lon <= 180.0:
+                lat, lon = f_lat, f_lon
 
         if lat is None or lon is None:
             return jsonify({"error": "Valid GPS fix is required to drop a tag"}), 400
@@ -1766,6 +1812,8 @@ def create_app() -> Flask:
                         "age_seconds": max(0.0, (now - lg.datetime).total_seconds()),
                     }
 
+        storage = _check_disk_space_guard(allow_db=include_db)
+
         # Overlay live_cache and snapshot version/paused flags atomically
         with live_cache_lock:
             for g_type, cached in live_cache["gas"].items():
@@ -1816,7 +1864,7 @@ def create_app() -> Flask:
             "paused": paused,
             "campaigns_version": camp_ver,
             "settings_version": sett_ver,
-            "storage": _check_disk_space_guard(),
+            "storage": storage,
             "gas": gas_data,
             "location": loc_data,
             "wind": wind_data,
@@ -1983,6 +2031,7 @@ def create_app() -> Flask:
 
     storage_cache = {"at": 0.0, "data": None}
     storage_cache_lock = threading.Lock()
+    disk_guard_state = {"critical": False, "auto_stopped": False}
 
     def _get_storage_status() -> dict:
         db_size_mb = None
@@ -2022,16 +2071,48 @@ def create_app() -> Flask:
             "critical_disk": critical_disk,
         }
 
-    def _check_disk_space_guard(force: bool = False) -> dict:
+    def _check_disk_space_guard(force: bool = False, allow_db: bool = True) -> dict:
         now_mono = time.monotonic()
+        status = None
         with storage_cache_lock:
             if not force and storage_cache["data"] is not None and (now_mono - storage_cache["at"]) < 15.0:
-                return storage_cache["data"]
-        status = _get_storage_status()
+                status = storage_cache["data"]
+        if status is None:
+            status = _get_storage_status()
+            with storage_cache_lock:
+                storage_cache["at"] = now_mono
+                storage_cache["data"] = status
+
+        is_critical = bool(status.get("critical_disk"))
+        run_autostop = False
+        notify_pause_change = False
+
         with storage_cache_lock:
-            storage_cache["at"] = now_mono
-            storage_cache["data"] = status
-        if status.get("critical_disk"):
+            if is_critical:
+                if not disk_guard_state["critical"]:
+                    disk_guard_state["critical"] = True
+                    notify_pause_change = True
+                if allow_db and not disk_guard_state["auto_stopped"]:
+                    disk_guard_state["auto_stopped"] = True
+                    run_autostop = True
+            else:
+                if disk_guard_state["critical"]:
+                    disk_guard_state["critical"] = False
+                    disk_guard_state["auto_stopped"] = False
+                    notify_pause_change = True
+
+        if notify_pause_change:
+            with live_cache_cond:
+                app.config["ACCEPT_MEASUREMENT_DATA"] = not is_critical
+                live_cache_version[0] += 1
+                state_versions["campaigns"] += 1
+                live_cache_cond.notify_all()
+        elif is_critical:
+            with live_cache_lock:
+                if app.config.get("ACCEPT_MEASUREMENT_DATA", True):
+                    app.config["ACCEPT_MEASUREMENT_DATA"] = False
+
+        if run_autostop:
             try:
                 active_camps = db.session.execute(
                     db.select(Campaign).where(Campaign.end.is_(None))
@@ -2054,6 +2135,9 @@ def create_app() -> Flask:
                     _notify_live_update(bump_campaigns=True)
             except Exception:
                 db.session.rollback()
+            finally:
+                db.session.remove()
+
         return status
 
     @app.get('/api/logs')
@@ -2451,6 +2535,14 @@ def create_app() -> Flask:
             return jsonify({"error": f"Failed to check {unit}: {e}"}), 500
 
         if svc == "server":
+            marker_path = os.path.join(app.instance_path, ".graceful_restart")
+            try:
+                os.makedirs(app.instance_path, exist_ok=True)
+                with open(marker_path, "w", encoding="utf-8") as f:
+                    f.write(str(time.time()))
+            except OSError:
+                pass
+
             def _delayed_restart():
                 time.sleep(0.4)
                 try:
@@ -3075,6 +3167,7 @@ def create_app() -> Flask:
                 .where(LocationMeasurement.datetime <= end_dt + buf)
                 .order_by(LocationMeasurement.datetime.asc())
             ).scalars().all()
+            locs = Interpolator.filter_plausible_locations(locs)
             loc_times = [l.datetime for l in locs]
 
         safe_name = re.sub(r'[^A-Za-z0-9._-]+', '_', target.name or f'campaign_{target.id}').strip('_')
@@ -3174,12 +3267,16 @@ def create_app() -> Flask:
 
         def generate_json():
             yield '{\n  "campaign": ' + json.dumps(campaign_meta, allow_nan=False) + ',\n  "gas": {'
-            gas_types = db.session.execute(
+            gas_types_q = (
                 db.select(GasMeasurement.type)
                 .where(GasMeasurement.datetime >= start_dt)
                 .where(GasMeasurement.datetime <= end_dt)
-                .distinct()
-                .order_by(GasMeasurement.type.asc())
+            )
+            gas_types_pause_clause = target.exclude_paused_clause(GasMeasurement.datetime, end_dt)
+            if gas_types_pause_clause is not None:
+                gas_types_q = gas_types_q.where(gas_types_pause_clause)
+            gas_types = db.session.execute(
+                gas_types_q.distinct().order_by(GasMeasurement.type.asc())
             ).scalars().all()
 
             for t_idx, gas_type in enumerate(gas_types):
@@ -3225,12 +3322,17 @@ def create_app() -> Flask:
                 yield ']'
 
             yield ('\n  }' if gas_types else '}') + ',\n  "wind": ['
+            winds_q = (
+                db.select(WindMeasurement)
+                .where(WindMeasurement.datetime >= start_dt)
+                .where(WindMeasurement.datetime <= end_dt)
+            )
+            wind_pause_clause = target.exclude_paused_clause(WindMeasurement.datetime, end_dt)
+            if wind_pause_clause is not None:
+                winds_q = winds_q.where(wind_pause_clause)
             winds_iter = (
                 db.session.execute(
-                    db.select(WindMeasurement)
-                    .where(WindMeasurement.datetime >= start_dt)
-                    .where(WindMeasurement.datetime <= end_dt)
-                    .order_by(WindMeasurement.datetime.asc())
+                    winds_q.order_by(WindMeasurement.datetime.asc())
                 )
                 .scalars()
                 .yield_per(500)
@@ -3395,12 +3497,12 @@ def create_app() -> Flask:
             @event.listens_for(db.engine, "connect")
             def _set_sqlite_pragma(dbapi_connection, connection_record):
                 cursor = dbapi_connection.cursor()
-                cursor.execute("PRAGMA journal_mode=WAL;")
                 cursor.execute("PRAGMA busy_timeout=5000;")
                 cursor.execute("PRAGMA synchronous=NORMAL;")
                 cursor.execute("PRAGMA cache_size=-16000;")
                 cursor.execute("PRAGMA temp_store=MEMORY;")
                 cursor.close()
+            db.session.execute(db.text("PRAGMA journal_mode=WAL;"))
         db.create_all()
         # Safe schema migration for existing SQLite DBs (Static Campaign Mode columns)
         existing_camp_cols = {
@@ -3426,37 +3528,53 @@ def create_app() -> Flask:
             ).scalar() or 0
 
         # Recover any orphaned campaigns left open across an unexpected shutdown/reboot
+        graceful_marker = os.path.join(app.instance_path, ".graceful_restart")
+        skip_orphan_recovery = False
+        if os.path.exists(graceful_marker):
+            try:
+                with open(graceful_marker, "r", encoding="utf-8") as f:
+                    raw_ts = f.read().strip()
+                marker_ts = float(raw_ts) if raw_ts else os.path.getmtime(graceful_marker)
+                if abs(time.time() - marker_ts) < 120.0:
+                    skip_orphan_recovery = True
+            except (OSError, ValueError):
+                pass
+            try:
+                os.remove(graceful_marker)
+            except OSError:
+                pass
+
         recovered = []
-        dangling = db.session.execute(
-            db.select(Campaign).where(Campaign.end.is_(None))
-        ).scalars().all()
-        if dangling:
-            boot_now = datetime.datetime.now().replace(microsecond=0)
-            for oc in dangling:
-                latest_candidates = []
-                for model_cls in (GasMeasurement, LocationMeasurement, WindMeasurement):
-                    mx = db.session.execute(
-                        db.select(db.func.max(model_cls.datetime))
-                        .where(model_cls.datetime >= oc.start)
-                        .where(model_cls.datetime <= boot_now)
-                    ).scalar()
-                    if mx is not None:
-                        latest_candidates.append(mx)
-                closed_at = (max(latest_candidates) if latest_candidates else oc.start).replace(microsecond=0)
-                oc.close_open_pause(closed_at)
-                oc.end = closed_at
-                cname = oc.name or f"Campaign #{oc.id}"
-                db.session.add(Log(
-                    datetime=boot_now,
-                    sensor="Server",
-                    description=f"Recovered orphaned campaign #{oc.id} ({cname}) -> closed at {closed_at.isoformat()}",
-                ))
-                recovered.append({
-                    "id": oc.id,
-                    "name": cname,
-                    "closed_at": closed_at.strftime('%Y.%m.%d %H:%M:%S'),
-                })
-            db.session.commit()
+        if not skip_orphan_recovery:
+            dangling = db.session.execute(
+                db.select(Campaign).where(Campaign.end.is_(None))
+            ).scalars().all()
+            if dangling:
+                boot_now = datetime.datetime.now().replace(microsecond=0)
+                for oc in dangling:
+                    latest_candidates = []
+                    for model_cls in (GasMeasurement, LocationMeasurement, WindMeasurement):
+                        mx = db.session.execute(
+                            db.select(db.func.max(model_cls.datetime))
+                            .where(model_cls.datetime >= oc.start)
+                        ).scalar()
+                        if mx is not None:
+                            latest_candidates.append(mx)
+                    closed_at = (max(latest_candidates) if latest_candidates else oc.start).replace(microsecond=0)
+                    oc.close_open_pause(closed_at)
+                    oc.end = closed_at
+                    cname = oc.name or f"Campaign #{oc.id}"
+                    db.session.add(Log(
+                        datetime=boot_now,
+                        sensor="Server",
+                        description=f"Recovered orphaned campaign #{oc.id} ({cname}) -> closed at {closed_at.isoformat()}",
+                    ))
+                    recovered.append({
+                        "id": oc.id,
+                        "name": cname,
+                        "closed_at": closed_at.strftime('%Y.%m.%d %H:%M:%S'),
+                    })
+                db.session.commit()
         app.config["RECOVERED_CAMPAIGNS"] = recovered
 
     return app

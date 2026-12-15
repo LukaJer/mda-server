@@ -517,7 +517,7 @@ export class GasMeasurementPlotter extends MeasurementPlotter {
     }
 
     getRequestUrl(): string {
-        const start = MeasurementPlotter.formatToISODateTime(this.start_datetime);
+        const start = this.getStartParam();
 
         if (this.end_datetime !== null) {
             const end = MeasurementPlotter.formatToISODateTime(this.end_datetime);

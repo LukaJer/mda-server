@@ -1,3 +1,4 @@
+import math
 from datetime import datetime
 
 from sqlalchemy import DateTime, Float
@@ -15,10 +16,15 @@ class WindMeasurement(db.Model):
 
     @staticmethod
     def create_from_json(json: dict) -> "WindMeasurement":
+        heading = float(json["heading"])
+        speed = float(json["speed"])
+        for field_name, val in (("heading", heading), ("speed", speed)):
+            if not math.isfinite(val):
+                raise ValueError(f"{field_name} must be finite")
         return WindMeasurement(
                 datetime=ApiHelper.parse_iso_datetime(json["datetime"]),
-                heading=float(json["heading"]),
-                speed=float(json["speed"])
+                heading=heading,
+                speed=speed
             )
 
     def serialize(self) -> dict:

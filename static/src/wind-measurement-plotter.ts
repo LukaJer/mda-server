@@ -32,11 +32,14 @@ export class WindMeasurementPlotter extends MeasurementPlotter {
     }
 
     addMeasurementToLayer(measurement: any) {
+        if (!measurement || !Number.isFinite(measurement.latitude) || !Number.isFinite(measurement.longitude)) {
+            return;
+        }
         // The sensor reports speed in m/s; convert to km/h
         const wind_speed_in_kmh = measurement.speed * 3.6;
 
         
-        if (wind_speed_in_kmh < this.MIN_SPEED_KMH) {
+        if (!Number.isFinite(wind_speed_in_kmh) || wind_speed_in_kmh < this.MIN_SPEED_KMH) {
             return;
         }
 
@@ -47,7 +50,7 @@ export class WindMeasurementPlotter extends MeasurementPlotter {
 
         const marker = L.marker([measurement.latitude, measurement.longitude], {
             icon: this.wind_icons.get(rounded_step),
-            rotationAngle: measurement.heading
+            rotationAngle: Number.isFinite(measurement.heading) ? measurement.heading : 0
         });
         this.wind_vanes.addLayer(marker);
     }
@@ -56,7 +59,10 @@ export class WindMeasurementPlotter extends MeasurementPlotter {
         let new_measurements = false;
         data.forEach((measurement: any) => {
             if (!this.measurements.has(measurement.end_datetime)) {
-                this.start_datetime = new Date(measurement.end_datetime);
+                const ms = MeasurementPlotter.parseDateTime(measurement.end_datetime);
+                if (!Number.isNaN(ms)) {
+                    this.setStartDateTime(new Date(ms));
+                }
                 this.measurements.set(measurement.end_datetime, measurement);
                 this.drawMeasurement(measurement);
                 this.previous_measurement = measurement;
@@ -70,7 +76,7 @@ export class WindMeasurementPlotter extends MeasurementPlotter {
     }
 
     getRequestUrl(): string {
-        const start = MeasurementPlotter.formatToISODateTime(this.start_datetime);
+        const start = this.getStartParam();
 
         if (this.end_datetime !== null) {
             const end = MeasurementPlotter.formatToISODateTime(this.end_datetime);

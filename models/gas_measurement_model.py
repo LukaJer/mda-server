@@ -1,3 +1,4 @@
+import math
 from datetime import datetime
 
 from sqlalchemy import DateTime, Float, String
@@ -16,18 +17,28 @@ class GasMeasurement(db.Model):
 
     @staticmethod
     def create_from_json(json: dict) -> "GasMeasurement":
+        concentration = float(json["concentration"])
+        if not math.isfinite(concentration):
+            raise ValueError("concentration must be finite")
         return GasMeasurement(
                 datetime=ApiHelper.parse_iso_datetime(json["datetime"]),
                 type=json["type"],
-                concentration=float(json["concentration"]),
+                concentration=concentration,
                 unit=json["unit"]
             )
 
     def serialize(self) -> dict:
+        conc = (
+            self.concentration
+            if isinstance(self.concentration, (int, float))
+            and not isinstance(self.concentration, bool)
+            and math.isfinite(self.concentration)
+            else None
+        )
         return {
             "datetime": str(self.datetime),
             "type": self.type,
-            "concentration": self.concentration,
+            "concentration": conc,
             "unit": self.unit
         }
 

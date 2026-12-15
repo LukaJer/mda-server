@@ -1,3 +1,4 @@
+import math
 from datetime import datetime
 
 from sqlalchemy import DateTime, Float, String
@@ -40,14 +41,21 @@ class GasMeasurementWithLocation(db.Model):
         )
 
     def serialize(self) -> dict:
+        def _finite(val):
+            return (
+                val
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+                else None
+            )
+
         return {
             "datetime": self.datetime.isoformat(),
             "type": self.type,
-            "concentration": self.concentration,
+            "concentration": _finite(self.concentration),
             "unit": self.unit,
-            "heading": self.heading,
-            "latitude": self.latitude,
-            "longitude": self.longitude
+            "heading": _finite(self.heading),
+            "latitude": _finite(self.latitude),
+            "longitude": _finite(self.longitude)
         }
 
     def __eq__(self, other) -> bool:

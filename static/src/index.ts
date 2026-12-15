@@ -151,19 +151,29 @@ async function main() {
             }
         } else {
             const tileUrl = `/tiles/mbtiles/${encodeURIComponent(mbtilesInfo.filename)}/{z}/{x}/{y}.${fmt}`;
-            const rasterLayer = L.tileLayer(tileUrl, {
+            const rasterOpts: L.TileLayerOptions = {
                 minZoom: mbtilesInfo.minzoom ?? 0,
                 maxZoom: 19,
                 maxNativeZoom: mbtilesInfo.maxzoom ?? 18,
-            });
-            tile_layers["MBTiles"] = rasterLayer;
-            tile_layers["MBTilesG"] = rasterLayer;
+            };
+            tile_layers["MBTiles"] = L.tileLayer(tileUrl, rasterOpts);
+            tile_layers["MBTilesG"] = L.tileLayer(tileUrl, { ...rasterOpts, className: 'mbtiles-grayscale' });
         }
     }
     const defaultLayerKey = (typeof mapSettings !== 'undefined' && mapSettings?.default_layer && tile_layers[mapSettings.default_layer])
         ? mapSettings.default_layer
-        : (tile_layers["MBTiles"] ? "MBTiles" : "OSM");
-    tile_layers[defaultLayerKey].addTo(map);
+        : (tile_layers["MBTiles"] ? "MBTiles" : (tile_layers["Local"] ? "Local" : "OSM"));
+    try {
+        tile_layers[defaultLayerKey].addTo(map);
+    } catch (err) {
+        console.error(`Failed to add default layer "${defaultLayerKey}", falling back:`, err);
+        const fallbackKey = tile_layers["Local"] ? "Local" : "OSM";
+        if (defaultLayerKey !== fallbackKey) {
+            try { map.removeLayer(tile_layers[defaultLayerKey]); } catch (_) {}
+            delete tile_layers[defaultLayerKey];
+            tile_layers[fallbackKey].addTo(map);
+        }
+    }
 
 
     var NavigationIcon = L.icon({
@@ -808,6 +818,14 @@ async function main() {
         const dropTagStatus = document.getElementById('drop-tag-status');
         const dropTagCustomForm = document.getElementById('drop-tag-custom-form') as HTMLFormElement | null;
         const dropTagCustomInput = document.getElementById('drop-tag-custom-input') as HTMLInputElement | null;
+        const dropTagCustomSave = document.getElementById('drop-tag-custom-save') as HTMLButtonElement | null;
+        const dropTagPresetBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.drop-tag-preset'));
+        let noteSubmitInFlight = false;
+
+        const setDropTagControlsDisabled = (disabled: boolean) => {
+            for (const b of dropTagPresetBtns) b.disabled = disabled;
+            if (dropTagCustomSave) dropTagCustomSave.disabled = disabled;
+        };
 
         const hasFreshGpsForNotes = (): boolean => {
             if (!latestGpsFix) return false;
@@ -846,15 +864,6 @@ async function main() {
             syncDropTagButtonState();
         }
 
-        live_marker.on('move', () => {
-            const ll = live_marker.getLatLng();
-            if (ll && Number.isFinite(ll.lat) && Number.isFinite(ll.lng)
-                && !(Math.abs(ll.lat) < 1e-6 && Math.abs(ll.lng) < 1e-6)) {
-                latestGpsFix = { lat: ll.lat, lon: ll.lng, updatedAtMs: Date.now() };
-                syncDropTagButtonState();
-            }
-        });
-
         fetch('/api/live')
             .then(r => (r.ok ? r.json() : null))
             .then(data => {
@@ -866,11 +875,14 @@ async function main() {
             .catch(() => {});
 
         const submitCampaignNote = async (label: string, note: string) => {
+            if (noteSubmitInFlight) return;
             if (!campaign_id || !hasFreshGpsForNotes() || !latestGpsFix) {
                 if (dropTagStatus) dropTagStatus.textContent = 'Valid GPS fix required.';
                 syncDropTagButtonState();
                 return;
             }
+            noteSubmitInFlight = true;
+            setDropTagControlsDisabled(true);
             if (dropTagStatus) dropTagStatus.textContent = 'Saving...';
             try {
                 const resp = await fetch(`/api/campaign/${campaign_id}/notes`, {
@@ -897,6 +909,9 @@ async function main() {
                 }, 900);
             } catch (e) {
                 if (dropTagStatus) dropTagStatus.textContent = 'Network error saving tag';
+            } finally {
+                noteSubmitInFlight = false;
+                setDropTagControlsDisabled(false);
             }
         };
 
@@ -905,9 +920,9 @@ async function main() {
             if (dropTagBtn.disabled) return;
             dropTagMenu?.classList.toggle('open');
         });
-        document.querySelectorAll('.drop-tag-preset').forEach(btn => {
+        dropTagPresetBtns.forEach(btn => {
             btn.addEventListener('click', () => {
-                const lbl = (btn as HTMLElement).dataset.label || '';
+                const lbl = btn.dataset.label || '';
                 if (lbl) submitCampaignNote(lbl, '');
             });
         });
@@ -918,26 +933,35 @@ async function main() {
             submitCampaignNote('Note', txt);
         });
 
-        const startLivePollingFallback = () => {
-            if (pollTimer !== null) return;
-            const pollOnce = async () => {
-                try {
-                    const res = await fetch('/api/live');
-                    if (res.ok) {
-                        const data = await res.json();
-                        processLiveGasSnapshot(data?.gas);
-                        processLiveInstrumentIssues(data);
-                        updateLiveGpsForNotes(data?.location);
-                    }
-                } catch (e) {}
-            };
-            pollOnce();
-            pollTimer = window.setInterval(pollOnce, 2000);
+        let livePollInFlight = false;
+        let lastSseAttemptMs = 0;
+
+        const stopLivePollingFallback = () => {
+            if (pollTimer !== null) {
+                window.clearInterval(pollTimer);
+                pollTimer = null;
+            }
         };
 
-        if (typeof EventSource !== 'undefined') {
-            liveSource = new EventSource('/api/live/stream');
-            liveSource.onmessage = (ev) => {
+        const startLiveSse = () => {
+            if (typeof EventSource === 'undefined') {
+                startLivePollingFallback();
+                return;
+            }
+            if (liveSource && liveSource.readyState !== EventSource.CLOSED) {
+                return;
+            }
+            stopLivePollingFallback();
+            lastSseAttemptMs = Date.now();
+            sseFailCount = 0;
+            const src = new EventSource('/api/live/stream');
+            liveSource = src;
+            src.onopen = () => {
+                if (src !== liveSource) return;
+                sseFailCount = 0;
+            };
+            src.onmessage = (ev) => {
+                if (src !== liveSource) return;
                 sseFailCount = 0;
                 try {
                     const data = JSON.parse(ev.data);
@@ -946,17 +970,52 @@ async function main() {
                     updateLiveGpsForNotes(data?.location);
                 } catch (e) {}
             };
-            liveSource.onerror = () => {
+            src.onerror = () => {
+                if (src !== liveSource) return;
                 sseFailCount += 1;
-                if (sseFailCount >= 3 && liveSource) {
-                    liveSource.close();
+                if (sseFailCount >= 3) {
+                    src.close();
                     liveSource = null;
                     startLivePollingFallback();
                 }
             };
-        } else {
-            startLivePollingFallback();
-        }
+        };
+
+        const startLivePollingFallback = () => {
+            if (pollTimer !== null) return;
+            const pollOnce = async () => {
+                if (document.hidden || livePollInFlight || liveSource) return;
+                if (typeof EventSource !== 'undefined' && (Date.now() - lastSseAttemptMs) >= 30000) {
+                    startLiveSse();
+                    return;
+                }
+                livePollInFlight = true;
+                const ctrl = new AbortController();
+                const timeoutId = window.setTimeout(() => ctrl.abort(), 4000);
+                try {
+                    const res = await fetch('/api/live', { signal: ctrl.signal });
+                    if (res.ok) {
+                        const data = await res.json();
+                        processLiveGasSnapshot(data?.gas);
+                        processLiveInstrumentIssues(data);
+                        updateLiveGpsForNotes(data?.location);
+                    }
+                } catch (e) {} finally {
+                    window.clearTimeout(timeoutId);
+                    livePollInFlight = false;
+                }
+            };
+            pollOnce();
+            pollTimer = window.setInterval(pollOnce, 2000);
+        };
+
+        window.addEventListener('online', () => {
+            if (!document.hidden && (!liveSource || liveSource.readyState === EventSource.CLOSED)) {
+                startLiveSse();
+            }
+        });
+
+        startLiveSse();
     } else if (Array.isArray(campaignErrors) && campaignErrors.length > 0) {
         const popupEl = document.getElementById('instrument-alert-popup');
         const titleEl = document.getElementById('instrument-alert-title');

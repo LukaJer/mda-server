@@ -1,3 +1,4 @@
+import math
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -19,13 +20,27 @@ class LocationMeasurement(db.Model):
 
     @staticmethod
     def create_from_json(json: dict) -> "LocationMeasurement":
+        latitude = float(json["latitude"])
+        longitude = float(json["longitude"])
+        accuracy = float(json["accuracy"])
+        heading = float(json["heading"])
+        speed = float(json["speed"])
+        for field_name, val in (
+            ("latitude", latitude),
+            ("longitude", longitude),
+            ("accuracy", accuracy),
+            ("heading", heading),
+            ("speed", speed),
+        ):
+            if not math.isfinite(val):
+                raise ValueError(f"{field_name} must be finite")
         return LocationMeasurement(
             datetime=ApiHelper.parse_iso_datetime(json["datetime"]),
-            latitude=float(json["latitude"]),
-            longitude=float(json["longitude"]),
-            accuracy=float(json["accuracy"]),
-            heading=float(json["heading"]),
-            speed=float(json["speed"])
+            latitude=latitude,
+            longitude=longitude,
+            accuracy=accuracy,
+            heading=heading,
+            speed=speed
         )
 
     def serialize(self) -> dict:

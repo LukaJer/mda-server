@@ -55,7 +55,7 @@
                 {% endif %}
                 <a class="btn btn-ghost" href="/campaign/{{ ac.id }}/download?format=json">JSON</a>
                 <a class="btn btn-ghost" href="/campaign/{{ ac.id }}/download?format=csv">CSV</a>
-                <form action="/campaign/{{ ac.id }}/stop" method="post" style="margin:0;">
+                <form action="/campaign/{{ ac.id }}/stop" method="post" style="margin:0;" onsubmit="return confirm('Stop this campaign?');">
                     <button type="submit" class="btn btn-danger">Stop Campaign</button>
                 </form>
             </div>
@@ -101,11 +101,11 @@
                     </div>
                     <div>
                         <label for="quick-fixed-lat">Latitude (optional)</label>
-                        <input type="number" name="fixed_lat" id="quick-fixed-lat" step="any" value="48.150694" placeholder="48.150694">
+                        <input type="number" name="fixed_lat" id="quick-fixed-lat" step="any" placeholder="48.150694">
                     </div>
                     <div>
                         <label for="quick-fixed-lon">Longitude (optional)</label>
-                        <input type="number" name="fixed_lon" id="quick-fixed-lon" step="any" value="11.569111" placeholder="11.569111">
+                        <input type="number" name="fixed_lon" id="quick-fixed-lon" step="any" placeholder="11.569111">
                     </div>
                     <div>
                         <button type="button" class="btn btn-ghost" id="use-current-gps-btn" style="width:100%;">Use Current GPS</button>
@@ -215,7 +215,7 @@
                                     {% endif %}
                                     <a class="btn btn-ghost btn-sm" href="/campaign/{{ campaign.id }}/download?format=csv">CSV</a>
                                     {% if not campaign.end %}
-                                    <form action="/campaign/{{ campaign.id }}/stop" method="post" style="margin:0;">
+                                    <form action="/campaign/{{ campaign.id }}/stop" method="post" style="margin:0;" onsubmit="return confirm('Stop this campaign?');">
                                         <button type="submit" class="btn btn-danger btn-sm">Stop</button>
                                     </form>
                                     {% endif %}

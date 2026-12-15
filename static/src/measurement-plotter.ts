@@ -20,6 +20,7 @@ export class MeasurementPlotter {
     private abortController: AbortController | null = null;
     private historicalRetries: number = 0;
     private static readonly MAX_HISTORICAL_RETRIES = 3;
+    private nextCursorIso: string | null = null;
     public isCatchingUp: boolean = false;
     public onFinished?: () => void;
     public onBatch?: (totalCount: number, isCatchingUp: boolean) => void;
@@ -49,6 +50,21 @@ export class MeasurementPlotter {
         }
         const normalized = value.trim().replace(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})/, '$1T$2');
         return Date.parse(normalized);
+    }
+
+    private static isHasMoreHeader(header: string | null): boolean {
+        if (header === null) return false;
+        const norm = header.trim().toLowerCase();
+        return norm === '1' || norm === 'true';
+    }
+
+    protected getStartParam(): string {
+        return this.nextCursorIso ?? MeasurementPlotter.formatToISODateTime(this.start_datetime);
+    }
+
+    protected setStartDateTime(dt: Date): void {
+        this.start_datetime = dt;
+        this.nextCursorIso = null;
     }
     
     startPlotting(interval: number): void {
@@ -143,13 +159,20 @@ export class MeasurementPlotter {
 
         const hasMoreHeader = response.headers.get('X-Has-More');
         const nextStartHeader = response.headers.get('X-Next-Start');
+        const hasMoreFromHeader = hasMoreHeader !== null
+            ? MeasurementPlotter.isHasMoreHeader(hasMoreHeader)
+            : null;
+        const prevCursorIso = this.nextCursorIso;
 
         if (response.status === 412) {
             this.historicalRetries = 0;
-            if (hasMoreHeader === '1' && nextStartHeader) {
+            if (hasMoreFromHeader && nextStartHeader) {
                 const nextMs = MeasurementPlotter.parseDateTime(nextStartHeader);
-                if (!Number.isNaN(nextMs) && nextMs > this.start_datetime.getTime()) {
-                    this.start_datetime = new Date(nextMs);
+                if (!Number.isNaN(nextMs) && nextMs >= this.start_datetime.getTime() && nextStartHeader !== prevCursorIso) {
+                    if (nextMs > this.start_datetime.getTime()) {
+                        this.start_datetime = new Date(nextMs);
+                    }
+                    this.nextCursorIso = nextStartHeader;
                     this.isCatchingUp = true;
                     return { hasMore: true, finished: false, settled: false };
                 }
@@ -178,8 +201,8 @@ export class MeasurementPlotter {
         const rows = Array.isArray(data) ? data : [];
         const prevStartMs = this.start_datetime.getTime();
         // Server Request.DEFAULT_LIMIT is 2000 (interpolation may drop a few unlocated points)
-        let hasMore = hasMoreHeader !== null
-            ? hasMoreHeader === '1'
+        let hasMore = hasMoreFromHeader !== null
+            ? hasMoreFromHeader
             : rows.length >= 1500;
 
         this.isCatchingUp = hasMore;
@@ -196,12 +219,19 @@ export class MeasurementPlotter {
 
         if (hasMore && nextStartHeader) {
             const nextMs = MeasurementPlotter.parseDateTime(nextStartHeader);
-            if (!Number.isNaN(nextMs) && nextMs > this.start_datetime.getTime()) {
-                this.start_datetime = new Date(nextMs);
+            if (!Number.isNaN(nextMs) && nextMs >= prevStartMs) {
+                if (nextMs > this.start_datetime.getTime()) {
+                    this.start_datetime = new Date(nextMs);
+                }
+                if (nextStartHeader !== prevCursorIso) {
+                    this.nextCursorIso = nextStartHeader;
+                }
             }
         }
 
-        if (!hadNewMeasurements && hasMore && this.start_datetime.getTime() <= prevStartMs) {
+        const cursorAdvanced = this.start_datetime.getTime() > prevStartMs
+            || (this.nextCursorIso !== null && this.nextCursorIso !== prevCursorIso);
+        if (!hadNewMeasurements && hasMore && !cursorAdvanced) {
             hasMore = false;
             this.isCatchingUp = false;
         }
@@ -235,7 +265,7 @@ export class MeasurementPlotter {
             if (!this.measurements.has(measurement.datetime)) {
                 const ms = MeasurementPlotter.parseDateTime(measurement.datetime);
                 if (!Number.isNaN(ms)) {
-                    this.start_datetime = new Date(ms);
+                    this.setStartDateTime(new Date(ms));
                 }
                 this.measurements.set(measurement.datetime, measurement);
                 this.drawMeasurement(measurement);
